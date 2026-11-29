@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.1-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -61,6 +61,8 @@ git clone https://github.com/Luckycat133/claude-subagent.git
 cd claude-subagent
 ./install.sh --all
 ```
+
+Explicit `--skill-dir DIR` installs into `DIR/claude-subagent`. Updates stage the complete Skill before replacing an existing installation. Pointing at the checkout’s own Skill is safe.
 
 ### 2. Install the CLI
 

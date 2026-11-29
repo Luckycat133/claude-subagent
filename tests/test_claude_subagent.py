@@ -62,7 +62,7 @@ class TestClaudeSubagent(unittest.TestCase):
         return path
 
     def test_version_matches_semver(self):
-        self.assertEqual(__version__, "0.3.0")
+        self.assertRegex(__version__, r'^\d+\.\d+\.\d+$')
         pyproject = os.path.join(os.path.dirname(os.path.dirname(__file__)), "pyproject.toml")
         with open(pyproject, encoding="utf-8") as f:
             self.assertIn(f'version = "{__version__}"', f.read())
@@ -289,6 +289,15 @@ class TestClaudeSubagent(unittest.TestCase):
         with open(pfile, "w", encoding="utf-8") as f:
             f.write("from file\nline 2")
         self.assertEqual(cli.resolve_prompt_input(pfile), "from file\nline 2")
+        with open(pfile, "w", encoding="utf-8") as f:
+            f.write("  {}\n")
+        self.assertEqual(cli.resolve_prompt_input(pfile), "  {}\n")
+        self.assertEqual(cli.resolve_json_schema_input(pfile), "{}")
+        self.assertEqual(cli.resolve_json_schema_input("  {}  "), "  {}  ")
+        with open(pfile, "w", encoding="utf-8"):
+            pass
+        self.assertEqual(cli.resolve_prompt_input(pfile), "")
+        self.assertEqual(cli.resolve_json_schema_input(pfile), "")
 
         res = subprocess.run(
             [
@@ -618,7 +627,7 @@ class TestClaudeSubagent(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, check=True,
         )
         doc_data = json.loads(doc_proc.stdout)
-        self.assertEqual(doc_data["version"], "0.3.0")
+        self.assertEqual(doc_data["version"], __version__)
         self.assertFalse(doc_data["configured"])
         self.assertEqual(doc_data["sessionsSummary"]["total"], 0)
 

@@ -2,6 +2,11 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.3.1] - 2026-11-29
+
+### Fixed
+- Skill installation protects overlapping checkout paths and stages replacements before switching from the previous copy. Repeated installations through directory aliases use one destination.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

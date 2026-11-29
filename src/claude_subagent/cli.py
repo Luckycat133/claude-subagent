@@ -746,6 +746,54 @@ def resolve_session(cwd: str, ref: str) -> tuple:
     return entry["session_id"], entry.get("id"), entry.get("title", "")
 
 
+def _write_session(
+    cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
+    *, status, pid=None, start_turn=False, turns_override=None, last_activity=None,
+) -> tuple:
+    """Apply one registry transition under the workspace lock and publish it atomically."""
+    if not session_id or session_id == "N/A":
+        return None, make_title(prompt, custom_title) if custom_title else "N/A"
+
+    path = get_registry_path(cwd)
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    with _file_lock(path + ".lock", exclusive=True):
+        registry = _read_registry_unlocked(path, cwd)
+        sessions = registry.setdefault("sessions", [])
+        entry = None
+        if existing_id is not None:
+            entry = next((row for row in sessions if row.get("id") == existing_id), None)
+        if entry is None:
+            entry = next((row for row in sessions if row.get("session_id") == session_id), None)
+
+        if entry is None:
+            entry = {
+                "id": max((row.get("id", 0) for row in sessions), default=0) + 1,
+                "title": make_title(prompt, custom_title),
+                "created_at": now,
+                "turns": 1,
+            }
+            sessions.append(entry)
+        else:
+            if start_turn:
+                entry["turns"] = entry.get("turns", 1) + 1
+            if custom_title and custom_title.strip():
+                entry["title"] = make_title(prompt, custom_title)
+
+        # An explicit stop takes precedence over the worker's termination result.
+        if entry.get("status") == "stopped" and status in ("failed", "interrupted"):
+            status = "stopped"
+        entry.update(session_id=session_id, updated_at=now, model=model, status=status, pid=pid)
+        if turns_override is not None:
+            entry["turns"] = turns_override
+        if worktree_path:
+            entry["worktree_path"] = worktree_path
+        if last_activity:
+            entry["last_activity"] = last_activity[:240]
+        _stamp_registry_meta(registry)
+        _write_json_atomic(path, registry)
+        return entry["id"], entry.get("title", "")
+
+
 def register_running_session(
     cwd: str,
     session_id: str,
@@ -757,58 +805,10 @@ def register_running_session(
     pid: int = None,
 ) -> tuple:
     """Atomically pre-register or mark an active session as `running` before execution."""
-    if not session_id or session_id == "N/A":
-        return None, make_title(prompt, custom_title) if custom_title else "N/A"
-
-    reg_path = get_registry_path(cwd)
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-
-    with _file_lock(reg_path + ".lock", exclusive=True):
-        reg = _read_registry_unlocked(reg_path, cwd)
-        sessions = reg.setdefault("sessions", [])
-
-        target = None
-        if existing_id is not None:
-            target = next((s for s in sessions if s.get("id") == existing_id), None)
-        if target is None:
-            target = next((s for s in sessions if s.get("session_id") == session_id), None)
-
-        if target is not None:
-            target["session_id"] = session_id
-            target["turns"] = target.get("turns", 1) + 1
-            target["updated_at"] = now_str
-            target["model"] = model
-            target["status"] = "running"
-            target["pid"] = pid
-            if custom_title and custom_title.strip():
-                target["title"] = make_title(prompt, custom_title)
-            if worktree_path:
-                target["worktree_path"] = worktree_path
-            _stamp_registry_meta(reg)
-            _write_json_atomic(reg_path, reg)
-            return target["id"], target.get("title", "")
-
-        max_id = max([s.get("id", 0) for s in sessions], default=0)
-        new_id = max_id + 1
-        title = make_title(prompt, custom_title)
-
-        new_entry = {
-            "id": new_id,
-            "session_id": session_id,
-            "title": title,
-            "created_at": now_str,
-            "updated_at": now_str,
-            "model": model,
-            "turns": 1,
-            "status": "running",
-            "pid": pid,
-        }
-        if worktree_path:
-            new_entry["worktree_path"] = worktree_path
-        sessions.append(new_entry)
-        _stamp_registry_meta(reg)
-        _write_json_atomic(reg_path, reg)
-        return new_id, title
+    return _write_session(
+        cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
+        status="running", pid=pid, start_turn=True,
+    )
 
 
 def update_session_pid(cwd: str, numeric_id: int, pid: int):
@@ -841,65 +841,10 @@ def finalize_session(
     turns_override: int = None,
 ) -> tuple:
     """Finalize a pre-registered (or unrecorded) session entry with final status and metadata."""
-    if not session_id or session_id == "N/A":
-        return None, make_title(prompt, custom_title) if custom_title else "N/A"
-
-    reg_path = get_registry_path(cwd)
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-
-    with _file_lock(reg_path + ".lock", exclusive=True):
-        reg = _read_registry_unlocked(reg_path, cwd)
-        sessions = reg.setdefault("sessions", [])
-
-        target = None
-        if existing_id is not None:
-            target = next((s for s in sessions if s.get("id") == existing_id), None)
-        if target is None:
-            target = next((s for s in sessions if s.get("session_id") == session_id), None)
-
-        if target is not None:
-            target["session_id"] = session_id
-            target["updated_at"] = now_str
-            target["model"] = model
-            if target.get("status") == "stopped" and status in ("failed", "interrupted"):
-                target["status"] = "stopped"
-            else:
-                target["status"] = status
-            target["pid"] = None
-            if turns_override is not None:
-                target["turns"] = turns_override
-            if custom_title and custom_title.strip():
-                target["title"] = make_title(prompt, custom_title)
-            if worktree_path:
-                target["worktree_path"] = worktree_path
-            if last_activity:
-                target["last_activity"] = last_activity[:240]
-            _stamp_registry_meta(reg)
-            _write_json_atomic(reg_path, reg)
-            return target["id"], target.get("title", "")
-
-        max_id = max([s.get("id", 0) for s in sessions], default=0)
-        new_id = max_id + 1
-        title = make_title(prompt, custom_title)
-        new_entry = {
-            "id": new_id,
-            "session_id": session_id,
-            "title": title,
-            "created_at": now_str,
-            "updated_at": now_str,
-            "model": model,
-            "turns": turns_override if turns_override is not None else 1,
-            "status": status,
-            "pid": None,
-        }
-        if worktree_path:
-            new_entry["worktree_path"] = worktree_path
-        if last_activity:
-            new_entry["last_activity"] = last_activity[:240]
-        sessions.append(new_entry)
-        _stamp_registry_meta(reg)
-        _write_json_atomic(reg_path, reg)
-        return new_id, title
+    return _write_session(
+        cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
+        status=status, turns_override=turns_override, last_activity=last_activity,
+    )
 
 
 def record_session(
@@ -912,69 +857,10 @@ def record_session(
     worktree_path: str = None,
 ) -> tuple:
     """Atomically record or update a session in the registry, returning (numeric_id, title)."""
-    if not session_id or session_id == "N/A":
-        return None, make_title(prompt, custom_title) if custom_title else "N/A"
-
-    reg_path = get_registry_path(cwd)
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-
-    with _file_lock(reg_path + ".lock", exclusive=True):
-        reg = _read_registry_unlocked(reg_path, cwd)
-        sessions = reg.setdefault("sessions", [])
-
-        if existing_id is not None:
-            for s in sessions:
-                if s.get("id") == existing_id:
-                    s["session_id"] = session_id
-                    s["turns"] = s.get("turns", 1) + 1
-                    s["updated_at"] = now_str
-                    s["model"] = model
-                    s["status"] = "completed"
-                    s["pid"] = None
-                    if custom_title and custom_title.strip():
-                        s["title"] = make_title(prompt, custom_title)
-                    if worktree_path:
-                        s["worktree_path"] = worktree_path
-                    _stamp_registry_meta(reg)
-                    _write_json_atomic(reg_path, reg)
-                    return s["id"], s.get("title", "")
-
-        for s in sessions:
-            if s.get("session_id") == session_id:
-                s["turns"] = s.get("turns", 1) + 1
-                s["updated_at"] = now_str
-                s["model"] = model
-                s["status"] = "completed"
-                s["pid"] = None
-                if custom_title and custom_title.strip():
-                    s["title"] = make_title(prompt, custom_title)
-                if worktree_path:
-                    s["worktree_path"] = worktree_path
-                _stamp_registry_meta(reg)
-                _write_json_atomic(reg_path, reg)
-                return s["id"], s.get("title", "")
-
-        max_id = max([s.get("id", 0) for s in sessions], default=0)
-        new_id = max_id + 1
-        title = make_title(prompt, custom_title)
-
-        new_entry = {
-            "id": new_id,
-            "session_id": session_id,
-            "title": title,
-            "created_at": now_str,
-            "updated_at": now_str,
-            "model": model,
-            "turns": 1,
-            "status": "completed",
-            "pid": None,
-        }
-        if worktree_path:
-            new_entry["worktree_path"] = worktree_path
-        sessions.append(new_entry)
-        _stamp_registry_meta(reg)
-        _write_json_atomic(reg_path, reg)
-        return new_id, title
+    return _write_session(
+        cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
+        status="completed", start_turn=True,
+    )
 
 
 def stop_session(cwd: str, ref: str) -> dict:
@@ -1186,32 +1072,29 @@ def run_subprocess_safely(cmd, cwd, timeout=None):
 # Command Construction & Role/Prompt Helpers
 # ---------------------------------------------------------------------------
 
+def _read_input_file(value: str):
+    if value and "\n" not in value and len(value) < 512:
+        try:
+            if os.path.isfile(value):
+                with open(value, encoding="utf-8") as stream:
+                    return stream.read()
+        except OSError:
+            pass
+    return None
+
+
 def resolve_prompt_input(prompt: str) -> str:
     """Resolve '-' (stdin), an existing file path, or an inline prompt string."""
     if prompt == "-":
         return sys.stdin.read()
-    if prompt and "\n" not in prompt and len(prompt) < 512:
-        try:
-            if os.path.isfile(prompt):
-                with open(prompt, "r", encoding="utf-8") as f:
-                    return f.read()
-        except OSError:
-            pass
-    return prompt
+    content = _read_input_file(prompt)
+    return prompt if content is None else content
 
 
 def resolve_json_schema_input(schema: str) -> str:
     """Resolve inline JSON schema string or a path to a JSON schema file."""
-    if not schema:
-        return schema
-    if "\n" not in schema and len(schema) < 512:
-        try:
-            if os.path.isfile(schema):
-                with open(schema, "r", encoding="utf-8") as f:
-                    return f.read().strip()
-        except OSError:
-            pass
-    return schema
+    content = _read_input_file(schema)
+    return schema if content is None else content.strip()
 
 
 def _resolve_role_defaults(role: str = None, agent: str = None, allowed_tools: str = None, readonly: bool = False) -> tuple:
