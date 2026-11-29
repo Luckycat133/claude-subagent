@@ -1327,19 +1327,21 @@ def execute_subagent(
     extra_claude_args: list = None,
 ) -> tuple:
     """Execute Claude subagent and return (exit_code: int, output_text: str)."""
+    def error_result(message: str, text: str = None) -> tuple:
+        if json_output:
+            payload = {"ok": False, "status": "error", "exitCode": 1, "error": message}
+            return 1, json.dumps(payload, indent=2, ensure_ascii=False)
+        return 1, message if text is None else text
+
     target_cwd = os.path.realpath(cwd or os.getcwd())
     if not os.path.isdir(target_cwd):
         msg = f"Error: Target directory does not exist or is not a directory: {target_cwd}"
-        if json_output:
-            return 1, json.dumps({"ok": False, "status": "error", "exitCode": 1, "error": msg}, indent=2, ensure_ascii=False)
-        return 1, msg
+        return error_result(msg)
 
     prompt = resolve_prompt_input(prompt)
     if not prompt or not prompt.strip():
         msg = "Error: Prompt is empty."
-        if json_output:
-            return 1, json.dumps({"ok": False, "status": "error", "exitCode": 1, "error": msg}, indent=2, ensure_ascii=False)
-        return 1, msg
+        return error_result(msg)
 
     eff_agent, eff_allowed_tools = _resolve_role_defaults(
         role=role, agent=agent, allowed_tools=allowed_tools, readonly=readonly
@@ -1372,9 +1374,7 @@ def execute_subagent(
             return EXIT_SETUP_REQUIRED, format_setup_required_message(env_info)
         return 1, f"Error: {e}"
     except ValueError as e:
-        if json_output:
-            return 1, json.dumps({"ok": False, "status": "error", "exitCode": 1, "error": str(e)}, indent=2, ensure_ascii=False)
-        return 1, f"Error: {e}"
+        return error_result(str(e), f"Error: {e}")
 
     eff_permission_mode = permission_mode or cfg_perm or "bypassPermissions"
     policies = (config or {}).get("policies") or {}
@@ -1400,9 +1400,7 @@ def execute_subagent(
         if not entry:
             sessions_hint = get_sessions_text(target_cwd)
             err = f"Error: Could not find session '{resume}' in {target_cwd}.\n\n{sessions_hint}"
-            if json_output:
-                return 1, json.dumps({"ok": False, "status": "error", "exitCode": 1, "error": err}, indent=2, ensure_ascii=False)
-            return 1, err
+            return error_result(err)
         target_session_uuid = entry["session_id"]
         target_numeric_id = entry.get("id")
         target_title = entry.get("title")
@@ -1453,9 +1451,7 @@ def execute_subagent(
             extra_claude_args=extra_claude_args,
         )
     except ValueError as e:
-        if json_output:
-            return 1, json.dumps({"ok": False, "status": "error", "exitCode": 1, "error": str(e)}, indent=2, ensure_ascii=False)
-        return 1, f"Error: {e}"
+        return error_result(str(e), f"Error: {e}")
 
     if dry_run:
         return 0, json.dumps(
@@ -1582,9 +1578,7 @@ def execute_subagent(
                 )
                 finalized = True
             err = f"Error launching Claude subagent: {e}"
-            if json_output:
-                return 1, json.dumps({"ok": False, "status": "error", "exitCode": 1, "error": err}, indent=2, ensure_ascii=False)
-            return 1, err
+            return error_result(err)
         elapsed_sec = time.monotonic() - started_at
 
         payload = clean_output(stdout)
