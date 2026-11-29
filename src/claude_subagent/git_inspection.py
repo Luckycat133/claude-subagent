@@ -1,0 +1,186 @@
+"""Inspect Git worktrees and summarize changes made during a subagent run."""
+
+import os
+import re
+import subprocess
+
+
+def _run_git(target_dir: str, *args: str):
+    return subprocess.run(
+        ["git", *args],
+        cwd=target_dir,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=5,
+    )
+
+
+def get_git_head(target_dir: str):
+    try:
+        proc = _run_git(target_dir, "rev-parse", "HEAD")
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
+def list_git_worktrees(target_dir: str) -> list:
+    """Return list of dicts: [{'path': str, 'head': str, 'branch': str}]."""
+    try:
+        proc = _run_git(target_dir, "worktree", "list", "--porcelain")
+        if proc.returncode != 0:
+            return []
+        entries = []
+        current = {}
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                if current.get("path"):
+                    entries.append(current)
+                current = {}
+                continue
+            if line.startswith("worktree "):
+                current["path"] = os.path.abspath(line[len("worktree "):].strip())
+            elif line.startswith("HEAD "):
+                current["head"] = line[len("HEAD "):].strip()
+            elif line.startswith("branch "):
+                ref = line[len("branch "):].strip()
+                current["branch"] = ref.replace("refs/heads/", "", 1)
+        if current.get("path"):
+            entries.append(current)
+        return entries
+    except Exception:
+        return []
+
+
+def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict = None) -> tuple:
+    """Locate the active worktree (path, branch) created/used by `claude --worktree`."""
+    if not worktree_arg:
+        return None, None
+
+    post_worktrees = list_git_worktrees(target_cwd)
+    pre_paths = {w["path"] for w in pre_worktrees}
+
+    if isinstance(payload, dict):
+        for key in ("worktreePath", "worktree_path", "worktree"):
+            val = payload.get(key)
+            if isinstance(val, str) and os.path.isdir(val):
+                abs_val = os.path.abspath(val)
+                branch = next((w.get("branch") for w in post_worktrees if w["path"] == abs_val), None)
+                return abs_val, branch
+
+    added = [w for w in post_worktrees if w["path"] not in pre_paths]
+    if len(added) == 1:
+        return added[0]["path"], added[0].get("branch")
+
+    if isinstance(worktree_arg, str) and worktree_arg.strip().lower() not in ("true", "1"):
+        name = worktree_arg.strip()
+        candidates = added or post_worktrees
+        for w in candidates:
+            base = os.path.basename(w["path"])
+            branch = w.get("branch") or ""
+            if base == name or branch == name or branch.endswith(f"/{name}") or branch == f"worktree-{name}":
+                return w["path"], branch
+
+    if added:
+        return added[-1]["path"], added[-1].get("branch")
+
+    return None, None
+
+
+def _parse_shortstat(output: str) -> tuple:
+    m = re.search(
+        r"(\d+)\s+file[s]?\s+changed"
+        r"(?:,\s*(\d+)\s+insertion[s]?\(\+\))?"
+        r"(?:,\s*(\d+)\s+deletion[s]?\(\-\))?",
+        output or "",
+    )
+    if not m:
+        return 0, 0, 0
+    return int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0)
+
+
+def snapshot_git_state(target_dir: str):
+    """Capture pre-run dirty file signatures {path: (status, mtime_ns, size)} to isolate run deltas."""
+    try:
+        proc = _run_git(target_dir, "status", "--porcelain")
+        if proc.returncode != 0:
+            return None
+        snap = {}
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            status_code = line[:2].strip() or "M"
+            path = line[3:].strip() if len(line) > 3 else line[2:].strip()
+            abs_p = os.path.join(target_dir, path)
+            try:
+                st = os.stat(abs_p)
+                sig = (status_code, st.st_mtime_ns, st.st_size)
+            except OSError:
+                sig = (status_code, None, None)
+            snap[path] = sig
+        return snap
+    except Exception:
+        return None
+
+
+def get_git_changes(target_dir: str, base_head: str = None, pre_snapshot: dict = None):
+    """Return compact diff summary (run-delta aware when pre_snapshot given) and per-file status list."""
+    try:
+        post_snap = snapshot_git_state(target_dir)
+        if post_snap is None:
+            return "", []
+        file_items = [(sig[0], path) for path, sig in post_snap.items()]
+
+        commit_note = ""
+        current_head = get_git_head(target_dir)
+        if base_head and current_head and current_head != base_head:
+            rev_count = _run_git(target_dir, "rev-list", "--count", f"{base_head}..HEAD")
+            c_diff = _run_git(target_dir, "diff", "--shortstat", f"{base_head}..HEAD")
+            c_files, c_add, c_del = _parse_shortstat(c_diff.stdout)
+            n_commits = rev_count.stdout.strip() or "1"
+            commit_note = f"{n_commits} commit(s) ({c_files} file(s), +{c_add}/-{c_del})"
+
+        if pre_snapshot is not None and len(pre_snapshot) > 0:
+            delta_items = []
+            for path, sig in post_snap.items():
+                if path not in pre_snapshot or pre_snapshot[path] != sig:
+                    delta_items.append((sig[0], path))
+            for path in pre_snapshot:
+                if path not in post_snap:
+                    delta_items.append(("R/clean", path))
+
+            parts = []
+            if delta_items:
+                parts.append(
+                    f"{len(delta_items)} file(s) touched this run ({len(pre_snapshot)} pre-existing dirty)"
+                )
+            if commit_note:
+                parts.append(commit_note)
+            if not parts:
+                return "", []
+            return "; ".join(parts), delta_items
+
+        added = 0
+        deleted = 0
+        if file_items:
+            unstaged = _run_git(target_dir, "diff", "--shortstat")
+            staged = _run_git(target_dir, "diff", "--cached", "--shortstat")
+            _, u_add, u_del = _parse_shortstat(unstaged.stdout)
+            _, s_add, s_del = _parse_shortstat(staged.stdout)
+            added = u_add + s_add
+            deleted = u_del + s_del
+
+        parts = []
+        if file_items:
+            parts.append(f"{len(file_items)} working-tree file(s) changed, +{added}/-{deleted}")
+        if commit_note:
+            parts.append(commit_note)
+
+        if not parts:
+            return "", []
+
+        return "; ".join(parts), file_items
+    except Exception:
+        return "", []

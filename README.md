@@ -131,7 +131,7 @@ claude-subagent stop 1 -C /path/to/repo
 
 | Path | Purpose |
 |---|---|
-| `src/claude_subagent/cli.py` | Zero-dependency Python CLI runner (`setup`, `config`, execution, session & git tracking) |
+| `src/claude_subagent/` | Python CLI, session registry, Git worktree inspection, and execution reporting (standard library only) |
 | `bin/claude-subagent` | Executable entrypoint |
 | `skills/claude-subagent/SKILL.md` | Universal Agent Skill (setup preflight, proactive team planning, briefing rules) |
 | `skills/claude-subagent/references/team-topologies.md` | Minimal effective topologies & concise brief contract |
