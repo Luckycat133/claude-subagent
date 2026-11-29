@@ -134,6 +134,9 @@ claude-subagent stop 1 -C /path/to/repo
 | Path | Purpose |
 |---|---|
 | `src/claude_subagent/` | Python CLI, session registry, Git worktree inspection, and execution reporting (standard library only) |
+| `src/claude_subagent/configuration.py` | Route configuration and executable discovery |
+| `src/claude_subagent/sessions.py` | Workspace session registry, lifecycle transitions and display |
+| `src/claude_subagent/file_storage.py`, `process_control.py` | Shared atomic persistence, locks and process shutdown |
 | `bin/claude-subagent` | Executable entrypoint |
 | `skills/claude-subagent/SKILL.md` | Universal Agent Skill (setup preflight, proactive team planning, briefing rules) |
 | `skills/claude-subagent/references/team-topologies.md` | Minimal effective topologies & concise brief contract |
