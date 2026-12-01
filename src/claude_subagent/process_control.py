@@ -66,15 +66,27 @@ def _pgid_alive(pgid: int) -> bool:
         return False
 
 
-def _terminate_pid_group(pid: int, grace_sec: float = 2.0):
-    """Best-effort SIGINT -> SIGTERM -> SIGKILL teardown for an externally stopped session PID."""
+def _terminate_pid_group(pid: int, grace_sec: float = 2.0) -> bool:
+    """Best-effort SIGINT -> SIGTERM -> SIGKILL teardown for an externally stopped session PID.
+
+    Returns True only when the process group is confirmed gone. A group that
+    survives the final SIGKILL grace window is reported as still alive instead of
+    being silently treated as stopped, so callers never mark a live worker dead.
+    """
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         _signal_pid_group(pid, sig)
         deadline = time.monotonic() + grace_sec
         while time.monotonic() < deadline:
             if not _pgid_alive(pid) and not _is_pid_alive(pid):
-                return
+                return True
             time.sleep(0.05)
+    # Give the uninterruptible case one last bounded chance before reporting failure.
+    deadline = time.monotonic() + grace_sec
+    while time.monotonic() < deadline:
+        if not _pgid_alive(pid) and not _is_pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not _pgid_alive(pid) and not _is_pid_alive(pid)
 
 
 def _terminate_process_group(proc: subprocess.Popen, threads: list, grace_sec: float = 3.0):

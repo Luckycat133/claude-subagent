@@ -303,8 +303,9 @@ def _write_session(
             if custom_title and custom_title.strip():
                 entry["title"] = make_title(prompt, custom_title)
 
-        # An explicit stop takes precedence over the worker's termination result.
-        if entry.get("status") == "stopped" and status in ("failed", "interrupted"):
+        # An explicit stop is durable: once the user asked for it, a racing worker
+        # result (failed/interrupted) must never overwrite the requested state.
+        if entry.get("stop_requested") and status in ("failed", "interrupted", "stopped"):
             status = "stopped"
         entry.update(session_id=session_id, updated_at=now, model=model, status=status, pid=pid)
         if turns_override is not None:
@@ -396,13 +397,16 @@ def stop_session(cwd: str, ref: str) -> dict:
     reg_path = get_registry_path(cwd)
     pid = entry.get("pid")
     was_running = entry.get("status") == "running" and _is_pid_alive(pid)
+    terminated = True
     if was_running:
-        _terminate_pid_group(pid, grace_sec=2.0)
+        terminated = _terminate_pid_group(pid, grace_sec=2.0)
 
     with _file_lock(reg_path + ".lock", exclusive=True):
         reg = _read_registry_unlocked(reg_path, cwd)
         for s in reg.get("sessions", []):
             if s.get("id") == entry.get("id"):
+                # Record the intent first so a concurrent finalize cannot drop it.
+                s["stop_requested"] = True
                 if was_running or s.get("status") == "running":
                     s["status"] = "stopped"
                     s["last_activity"] = "Stopped via `claude-subagent stop`"
@@ -415,6 +419,7 @@ def stop_session(cwd: str, ref: str) -> dict:
                     "found": True,
                     "id": s["id"],
                     "wasRunning": was_running,
+                    "terminated": terminated,
                     "status": s["status"],
                 }
 
