@@ -2,6 +2,14 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.3.2] - 2026-12-01
+
+### Fixed
+- Confirm process-group termination before reporting a stopped session or deleting its record. Missing PIDs and surviving child processes retain tracking and return a failure instead of false success.
+- Bind CLI PID updates and all finalization paths to one execution round, so late workers cannot overwrite resumed sessions or recreate deleted records. A new round clears the previous stop request.
+- Check the observed round under the registry lock before stop/delete updates, preserving a session resumed during termination.
+- Add offline lifecycle regressions and reap the test-owned subprocess concurrently so shutdown tests verify actual process-group exit.
+
 ## [0.3.1] - 2026-11-29
 
 ### Fixed

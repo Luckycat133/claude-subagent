@@ -635,8 +635,10 @@ def execute_subagent(
     pre_reg_id = None
     pre_reg_title = make_title(prompt, title) if (title or not target_title) else target_title
     provisional_uuid = pre_session_uuid or target_session_uuid
+    run_token = None
 
     if not ephemeral and provisional_uuid and not fork_session:
+        run_token = uuid.uuid4().hex
         pre_reg_id, pre_reg_title = register_running_session(
             target_cwd,
             provisional_uuid,
@@ -645,6 +647,7 @@ def execute_subagent(
             existing_id=target_numeric_id,
             custom_title=title,
             worktree_path=active_prior_wt,
+            run_token=run_token,
         )
 
     live_state = {
@@ -696,7 +699,7 @@ def execute_subagent(
 
     def _on_start(pid: int):
         if pre_reg_id is not None:
-            update_session_pid(target_cwd, pre_reg_id, pid)
+            update_session_pid(target_cwd, pre_reg_id, pid, run_token=run_token)
 
     finalized = False
     try:
@@ -720,6 +723,7 @@ def execute_subagent(
                     custom_title=title,
                     worktree_path=active_prior_wt,
                     last_activity=f"Launch error: {e}",
+                    run_token=run_token,
                 )
                 finalized = True
             err = f"Error launching Claude subagent: {e}"
@@ -803,10 +807,12 @@ def execute_subagent(
                 custom_title=title,
                 worktree_path=worktree_path,
                 last_activity=last_activity,
+                run_token=run_token,
             )
             finalized = True
             persisted = resolve_session_entry(target_cwd, str(numeric_id))
-            if persisted and persisted.get("status") == "stopped":
+            if (persisted and persisted.get("status") == "stopped"
+                    and (run_token is None or persisted.get("run_token") == run_token)):
                 final_status = "stopped"
         else:
             numeric_id, resolved_title = None, make_title(prompt, title) if title else (target_title or "Ephemeral")
@@ -925,6 +931,7 @@ def execute_subagent(
                     custom_title=title,
                     worktree_path=active_prior_wt,
                     last_activity=live_state.get("last_activity"),
+                    run_token=run_token,
                 )
             except Exception:
                 pass
@@ -1348,16 +1355,30 @@ def handle_sessions(argv: list) -> int:
                 print(msg, file=sys.stderr)
             return 1
         entry = resolve_session_entry(target_cwd, args.target)
-        if entry and entry.get("status") == "running" and _is_pid_alive(entry.get("pid")):
-            _terminate_pid_group(entry["pid"], grace_sec=2.0)
-        ok = delete_session(target_cwd, args.target)
+        if entry and entry.get("status") == "running":
+            pid = entry.get("pid")
+            msg = None
+            if type(pid) is not int or pid <= 0:
+                msg = f"Session #{entry['id']} has no registered valid PID; record preserved"
+            elif (_is_pid_alive(pid) or _pgid_alive(pid)) and not _terminate_pid_group(pid, grace_sec=2.0):
+                msg = f"Session #{entry['id']} process group did not terminate; record preserved"
+            if msg:
+                if args.as_json:
+                    print(json.dumps({
+                        "ok": False, "cwd": target_cwd, "target": args.target,
+                        "terminated": False, "error": msg,
+                    }, indent=2, ensure_ascii=False))
+                else:
+                    print(msg, file=sys.stderr)
+                return 1
+        ok = bool(entry and delete_session(target_cwd, args.target, expected_entry=entry))
         if args.as_json:
             print(json.dumps({"ok": ok, "cwd": target_cwd, "target": args.target}, indent=2, ensure_ascii=False))
             return 0 if ok else 1
         if ok:
             print(f"Deleted session '{args.target}' for: {target_cwd}")
             return 0
-        print(f"Session '{args.target}' not found in: {target_cwd}", file=sys.stderr)
+        print(f"Session '{args.target}' not found or changed while deleting; current record preserved", file=sys.stderr)
         return 1
 
     removed = clear_sessions(target_cwd)

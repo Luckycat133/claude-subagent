@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.2-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -128,6 +128,8 @@ claude-subagent send 1 -C /path/to/repo "Handle missing Authorization header and
 claude-subagent fork 1 -C /path/to/repo "Try alternative middleware design."
 claude-subagent stop 1 -C /path/to/repo
 ```
+
+A stop is successful only after process-group exit is confirmed. If the PID is not registered yet or termination fails, the command returns a nonzero exit code (`ok:false` in JSON) and keeps the session record. Check `show` before retrying. Resuming starts a new execution round; late results from the previous CLI worker cannot overwrite it.
 
 ## Project Layout (`Skill + CLI`)
 

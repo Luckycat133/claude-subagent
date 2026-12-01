@@ -4,9 +4,10 @@ import hashlib
 import json
 import os
 import re
+import uuid
 
 from .file_storage import _file_lock, _write_json_atomic
-from .process_control import _is_pid_alive, _terminate_pid_group
+from .process_control import _is_pid_alive, _pgid_alive, _terminate_pid_group
 
 TAG_STRIP = re.compile(r"<[^>]+>")
 
@@ -210,7 +211,15 @@ def clear_sessions(cwd: str) -> int:
         return count
 
 
-def delete_session(cwd: str, ref: str) -> bool:
+def _same_round(current: dict, observed: dict) -> bool:
+    return (
+        current.get("session_id") == observed.get("session_id")
+        and current.get("run_token") == observed.get("run_token")
+        and (current.get("status") != "running" or current.get("pid") == observed.get("pid"))
+    )
+
+
+def delete_session(cwd: str, ref: str, *, expected_entry: dict = None) -> bool:
     """Delete a single numbered session (or UUID) from the registry for target workspace `cwd`."""
     reg_path = get_registry_path(cwd)
     clean_ref = str(ref).lstrip("#").strip()
@@ -223,6 +232,8 @@ def delete_session(cwd: str, ref: str) -> bool:
             match_num = clean_ref.isdigit() and s.get("id") == int(clean_ref)
             match_uuid = s.get("session_id") == ref
             if match_num or match_uuid:
+                if expected_entry is not None and not _same_round(s, expected_entry):
+                    return False
                 removed = True
             else:
                 kept.append(s)
@@ -273,8 +284,14 @@ def resolve_session(cwd: str, ref: str) -> tuple:
 def _write_session(
     cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
     *, status, pid=None, start_turn=False, turns_override=None, last_activity=None,
+    run_token=None,
 ) -> tuple:
-    """Apply one registry transition under the workspace lock and publish it atomically."""
+    """Apply one registry transition under the workspace lock and publish it atomically.
+
+    ``run_token`` identifies one execution round. A terminal worker result whose
+    token no longer matches the stored round is stale (the session was stopped and
+    resumed) and is ignored instead of overwriting the newer round.
+    """
     if not session_id or session_id == "N/A":
         return None, make_title(prompt, custom_title) if custom_title else "N/A"
 
@@ -289,6 +306,11 @@ def _write_session(
         if entry is None:
             entry = next((row for row in sessions if row.get("session_id") == session_id), None)
 
+        if not start_turn and run_token is not None and (
+            entry is None or entry.get("run_token") != run_token
+        ):
+            # A newer round (or deletion) has revoked this worker's ownership.
+            return (entry.get("id"), entry.get("title", "")) if entry else (None, "")
         if entry is None:
             entry = {
                 "id": max((row.get("id", 0) for row in sessions), default=0) + 1,
@@ -303,8 +325,12 @@ def _write_session(
             if custom_title and custom_title.strip():
                 entry["title"] = make_title(prompt, custom_title)
 
-        # An explicit stop is durable: once the user asked for it, a racing worker
-        # result (failed/interrupted) must never overwrite the requested state.
+        # A new round clears any previous stop request and starts a fresh token.
+        if start_turn:
+            entry["stop_requested"] = False
+            entry["run_token"] = run_token or uuid.uuid4().hex
+        # An explicit stop is durable within its own round: a racing worker result
+        # (failed/interrupted) must never overwrite the requested state.
         if entry.get("stop_requested") and status in ("failed", "interrupted", "stopped"):
             status = "stopped"
         entry.update(session_id=session_id, updated_at=now, model=model, status=status, pid=pid)
@@ -328,15 +354,16 @@ def register_running_session(
     custom_title: str = None,
     worktree_path: str = None,
     pid: int = None,
+    run_token: str = None,
 ) -> tuple:
     """Atomically pre-register or mark an active session as `running` before execution."""
     return _write_session(
         cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
-        status="running", pid=pid, start_turn=True,
+        status="running", pid=pid, start_turn=True, run_token=run_token,
     )
 
 
-def update_session_pid(cwd: str, numeric_id: int, pid: int):
+def update_session_pid(cwd: str, numeric_id: int, pid: int, run_token: str = None):
     """Attach live subprocess PID to an active running session entry."""
     if numeric_id is None or not pid:
         return
@@ -346,6 +373,10 @@ def update_session_pid(cwd: str, numeric_id: int, pid: int):
             reg = _read_registry_unlocked(reg_path, cwd)
             for s in reg.get("sessions", []):
                 if s.get("id") == numeric_id:
+                    if run_token is not None and (
+                        s.get("run_token") != run_token or s.get("status") != "running"
+                    ):
+                        return
                     s["pid"] = pid
                     _write_json_atomic(reg_path, reg)
                     return
@@ -364,11 +395,13 @@ def finalize_session(
     worktree_path: str = None,
     last_activity: str = None,
     turns_override: int = None,
+    run_token: str = None,
 ) -> tuple:
     """Finalize a pre-registered (or unrecorded) session entry with final status and metadata."""
     return _write_session(
         cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
         status=status, turns_override=turns_override, last_activity=last_activity,
+        run_token=run_token,
     )
 
 
@@ -396,18 +429,39 @@ def stop_session(cwd: str, ref: str) -> dict:
 
     reg_path = get_registry_path(cwd)
     pid = entry.get("pid")
-    was_running = entry.get("status") == "running" and _is_pid_alive(pid)
+    if entry.get("status") == "running" and (type(pid) is not int or pid <= 0):
+        return {
+            "ok": False, "found": True, "id": entry["id"],
+            "wasRunning": False, "terminated": False, "status": entry["status"],
+            "error": f"Session #{entry['id']} has no registered valid PID; stop not confirmed",
+        }
+    was_running = entry.get("status") == "running" and (_is_pid_alive(pid) or _pgid_alive(pid))
     terminated = True
     if was_running:
         terminated = _terminate_pid_group(pid, grace_sec=2.0)
+        if not terminated:
+            return {
+                "ok": False, "found": True, "id": entry["id"],
+                "wasRunning": was_running, "terminated": False,
+                "status": entry["status"],
+                "error": f"Session #{entry['id']} process group did not terminate",
+            }
 
     with _file_lock(reg_path + ".lock", exclusive=True):
         reg = _read_registry_unlocked(reg_path, cwd)
         for s in reg.get("sessions", []):
             if s.get("id") == entry.get("id"):
-                # Record the intent first so a concurrent finalize cannot drop it.
-                s["stop_requested"] = True
+                # Termination runs outside the registry lock. Only the round we
+                # observed may be stopped; a resumed worker owns a different token.
+                if not _same_round(s, entry):
+                    return {
+                        "ok": False, "found": True, "id": s["id"],
+                        "wasRunning": was_running, "terminated": terminated,
+                        "status": s["status"],
+                        "error": f"Session #{s['id']} changed while stopping; current round left unchanged",
+                    }
                 if was_running or s.get("status") == "running":
+                    s["stop_requested"] = True
                     s["status"] = "stopped"
                     s["last_activity"] = "Stopped via `claude-subagent stop`"
                 s["pid"] = None

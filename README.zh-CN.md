@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.2-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -93,6 +93,8 @@ claude-subagent send 1 -C /path/to/repo "补齐缺失 Authorization 头的边界
 claude-subagent fork 1 -C /path/to/repo "尝试另一种中间件实现思路"
 claude-subagent stop 1 -C /path/to/repo
 ```
+
+只有确认进程组退出后，停止命令才返回成功。PID 尚未登记或终止失败时返回非零退出码（JSON 中 `ok:false`），并保留会话记录；先用 `show` 核对后再重试。恢复会话会开始新一轮执行，旧 CLI 工作进程的迟到结果不会覆盖新一轮状态。
 
 ## 运行测试
 

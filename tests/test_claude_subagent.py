@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -954,6 +955,11 @@ class TestClaudeSubagent(unittest.TestCase):
         # 5. `stop <id>` terminates a live running process group and marks it stopped
         os.environ["CODEX_THREAD_ID"] = "codex-verb-test"
         sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        # Reap our child while the separate stop command verifies group exit.
+        # Waiting only after stop returns leaves a zombie that correctly fails
+        # the process-control liveness check, unlike a real waiting runner.
+        reaper = threading.Thread(target=sleeper.wait, daemon=True)
+        reaper.start()
         try:
             stop_id, _ = cli.register_running_session(
                 self.tmp_dir, "77777777-7777-7777-7777-777777777777", "Sleeping", "m1", pid=sleeper.pid
@@ -971,6 +977,7 @@ class TestClaudeSubagent(unittest.TestCase):
         finally:
             if sleeper.poll() is None:
                 sleeper.kill()
+            reaper.join(timeout=3)
 
         # 6. `rm 3` and `clear`
         rm_proc = subprocess.run(
