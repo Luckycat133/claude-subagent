@@ -2,6 +2,10 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.3.3] - 2026-12-02
+
+- Atomically reject concurrent resume/continue of an active or unconfirmed session round. Preserve its original process ownership; a confirmed dead round can still resume.
+
 ## [0.3.2] - 2026-12-01
 
 ### Fixed

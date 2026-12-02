@@ -25,6 +25,12 @@ class SessionLifecycleTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.sid = "11111111-2222-3333-4444-555555555555"
+        # Fixture PIDs are not host processes. Individual liveness cases
+        # override these deterministic defaults.
+        for name in ("_is_pid_alive", "_pgid_alive"):
+            mocked = patch.object(sessions, name, return_value=False)
+            mocked.start()
+            self.addCleanup(mocked.stop)
 
     def entry(self):
         return sessions.load_registry(self.cwd)["sessions"][0]
@@ -130,6 +136,7 @@ class SessionLifecycleTests(unittest.TestCase):
     def test_delete_cli_preserves_running_record_without_valid_pid(self):
         for pid in (None, 0, -1, "101", True):
             with self.subTest(pid=pid):
+                sessions.clear_sessions(self.cwd)
                 self.start("pending", pid=pid)
                 before = self.entry()
                 stdout = io.StringIO()
@@ -195,7 +202,9 @@ class SessionLifecycleTests(unittest.TestCase):
         self.start("old")
         def terminate(pid, grace_sec):
             self.assertEqual(pid, 101)
-            self.start("new", pid=202)
+            # Termination has killed the old owner before a new caller claims it.
+            with patch.object(sessions, "_is_pid_alive", return_value=False):
+                self.start("new", pid=202)
             self.new_round = self.entry()
             return True
         with patch.object(sessions, "_is_pid_alive", return_value=True), \

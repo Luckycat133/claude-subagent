@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.3-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -12,6 +12,8 @@
 不依赖任何第三方路由工具，**直接调用原生 Claude Code 即可使用**；如果搭配 [`crouter`](https://github.com/Luckycat133/crouter) 效果更佳（支持多供应商、本地模型或免费模型统一路由）。
 
 开箱适配 **Antigravity**、**Codex**、**Cursor**、**Windsurf**、**Gemini CLI**、**OpenClaw** 与 **Cline**；**零常驻 MCP 负担**，**零第三方 Python 依赖**（Claude Code 本身已内置原生 `Agent` 子代理，因此 Skill 仅面向外部编排端提供）。
+
+同一会话仍在运行或启动中时，并发 resume/continue 会在启动进程前被拒绝，保留原轮次的进程归属。
 
 ## 核心特性
 

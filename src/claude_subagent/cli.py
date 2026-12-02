@@ -53,6 +53,7 @@ from .configuration import (
     resolve_effective_route,
 )
 from .sessions import (
+    SessionBusyError,
     TAG_STRIP,
     get_state_dir,
     get_registry_path,
@@ -639,16 +640,19 @@ def execute_subagent(
 
     if not ephemeral and provisional_uuid and not fork_session:
         run_token = uuid.uuid4().hex
-        pre_reg_id, pre_reg_title = register_running_session(
-            target_cwd,
-            provisional_uuid,
-            prompt,
-            initial_model_label,
-            existing_id=target_numeric_id,
-            custom_title=title,
-            worktree_path=active_prior_wt,
-            run_token=run_token,
-        )
+        try:
+            pre_reg_id, pre_reg_title = register_running_session(
+                target_cwd,
+                provisional_uuid,
+                prompt,
+                initial_model_label,
+                existing_id=target_numeric_id,
+                custom_title=title,
+                worktree_path=active_prior_wt,
+                run_token=run_token,
+            )
+        except SessionBusyError as error:
+            return error_result(str(error))
 
     live_state = {
         "session_id": provisional_uuid,

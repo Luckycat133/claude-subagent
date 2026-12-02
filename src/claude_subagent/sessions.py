@@ -12,6 +12,10 @@ from .process_control import _is_pid_alive, _pgid_alive, _terminate_pid_group
 TAG_STRIP = re.compile(r"<[^>]+>")
 
 
+class SessionBusyError(RuntimeError):
+    """An execution round still owns the requested session."""
+
+
 def get_state_dir() -> str:
     """Resolve portable session state directory (env override or XDG state dir)."""
     override = os.environ.get("CLAUDE_SUBAGENT_STATE_DIR", "").strip()
@@ -305,6 +309,17 @@ def _write_session(
             entry = next((row for row in sessions if row.get("id") == existing_id), None)
         if entry is None:
             entry = next((row for row in sessions if row.get("session_id") == session_id), None)
+
+        if start_turn and entry is not None and entry.get("status") == "running":
+            active_pid = entry.get("pid")
+            # The reservation precedes process launch. Missing/invalid PIDs are
+            # unconfirmed ownership, not evidence that another caller may steal
+            # the round. A dead leader can still have a live process group.
+            if (type(active_pid) is not int or active_pid <= 0
+                    or _is_pid_alive(active_pid) or _pgid_alive(active_pid)):
+                raise SessionBusyError(
+                    f"Session #{entry['id']} has an active or unconfirmed round; resume refused"
+                )
 
         if not start_turn and run_token is not None and (
             entry is None or entry.get("run_token") != run_token
