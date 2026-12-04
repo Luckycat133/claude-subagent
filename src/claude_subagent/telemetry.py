@@ -1,8 +1,9 @@
-"""Read Claude JSON output and session transcripts, and format run reports."""
+"""Read Claude JSON output and session transcripts, track live stream events, and format reports."""
 
 import json
 import os
 import re
+import shlex
 
 
 ANSI_ESCAPE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
@@ -44,7 +45,7 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                 activity = f"Tool `{tname}`" + (f": {hint}" if hint else "")
                 break
             if btype == "text" and block.get("text", "").strip():
-                txt_lines = [l.strip() for l in block["text"].splitlines() if l.strip()]
+                txt_lines = [line.strip() for line in block["text"].splitlines() if line.strip()]
                 if txt_lines:
                     last_text = block["text"].strip()
                     activity = txt_lines[-1][:200]
@@ -52,45 +53,65 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
     return model, activity, last_text
 
 
+class StreamStateTracker:
+    """Stateful accumulator for live `stream-json` NDJSON events during a subagent run."""
+
+    def __init__(self, initial_session_id: str = None):
+        self.session_id = initial_session_id
+        self.model = None
+        self.turns = 0
+        self.last_activity = None
+        self.last_text = None
+        self.last_reported_activity = None
+
+    def consume_line(self, line: str):
+        """Ingest one stdout line and return a new progress activity string when changed, else None."""
+        ev = parse_stream_event(line)
+        if not ev:
+            return None
+        if ev.get("session_id"):
+            self.session_id = ev.get("session_id")
+        etype = ev.get("type")
+        if etype == "system" and ev.get("subtype") == "init":
+            if ev.get("model"):
+                self.model = ev.get("model")
+            return None
+        if etype == "assistant":
+            self.turns += 1
+            msg_model, msg_act, msg_txt = _extract_activity_from_assistant_message(ev.get("message"))
+            if msg_model:
+                self.model = msg_model
+            if msg_txt:
+                self.last_text = msg_txt
+            if msg_act:
+                self.last_activity = msg_act
+                if msg_act != self.last_reported_activity:
+                    self.last_reported_activity = msg_act
+                    return msg_act
+        return None
+
+
 def clean_output(raw_text: str):
     """Strip ANSI escapes and locate/parse the final result JSON payload (supports stream-json & json)."""
     cleaned = ANSI_ESCAPE.sub("", raw_text or "")
-    # Prefer a final result event, then a result/session payload, then any JSON
-    # object. Within each category the last event wins.
-    best = None
-    best_priority = 0
+    best, best_priority = None, 0
     for line in cleaned.splitlines():
-        line = line.strip()
-        if not (line.startswith("{") and line.endswith("}")):
+        obj = parse_stream_event(line)
+        if obj is None or not line.strip().endswith("}"):
             continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if obj.get("type") == "result":
-            priority = 2
-        elif "result" in obj or "session_id" in obj:
-            priority = 1
-        else:
-            priority = 0
+        priority = 2 if obj.get("type") == "result" else (1 if ("result" in obj or "session_id" in obj) else 0)
         if priority >= best_priority:
             best, best_priority = obj, priority
-
     if best is not None:
         return best
 
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end != -1 and end > start:
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
         try:
             obj = json.loads(cleaned[start : end + 1])
-            if isinstance(obj, dict):
-                return obj
+            return obj if isinstance(obj, dict) else None
         except json.JSONDecodeError:
             pass
-
     return None
 
 
@@ -108,8 +129,7 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
 
     candidates = []
     for path_variant in (os.path.abspath(cwd), os.path.realpath(cwd)):
-        encoded = _encode_claude_project_dir(path_variant)
-        cand = os.path.join(projects_root, encoded, f"{session_uuid}.jsonl")
+        cand = os.path.join(projects_root, _encode_claude_project_dir(path_variant), f"{session_uuid}.jsonl")
         if cand not in candidates:
             candidates.append(cand)
 
@@ -117,23 +137,13 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
     if not transcript_path:
         return {}
 
-    model = None
-    num_turns = 0
-    last_activity = None
-
+    model, num_turns, last_activity = None, 0, None
     try:
-        with open(transcript_path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as stream:
+            for raw_line in stream:
+                entry = parse_stream_event(raw_line)
+                if not entry:
                     continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-
                 etype = entry.get("type")
                 if etype == "cost-state":
                     mu = entry.get("modelUsage")
@@ -142,10 +152,8 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
                 elif etype == "assistant":
                     num_turns += 1
                     msg_model, msg_act, _ = _extract_activity_from_assistant_message(entry.get("message"))
-                    if msg_model:
-                        model = msg_model
-                    if msg_act:
-                        last_activity = msg_act
+                    model = msg_model or model
+                    last_activity = msg_act or last_activity
     except Exception:
         return {"exists": True, "transcript_path": transcript_path}
 
@@ -158,11 +166,25 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
     }
 
 
+def recover_transcript_with_worktree(
+    target_cwd: str, session_uuid: str, worktree_path: str = None, *, recover_fn=None
+) -> dict:
+    """Recover session transcript preferring `worktree_path` when present, falling back to `target_cwd`."""
+    if not session_uuid:
+        return {}
+    probe = recover_session_telemetry if recover_fn is None else recover_fn
+    if worktree_path and os.path.isdir(worktree_path):
+        rec = probe(worktree_path, session_uuid)
+        if rec:
+            return rec
+    return probe(target_cwd, session_uuid)
+
+
 def extract_actual_model(payload: dict, fallback_model: str) -> str:
     """Extract canonical model name actually executed from Claude Code payload."""
-    if payload and isinstance(payload, dict):
+    if isinstance(payload, dict):
         model_usage = payload.get("modelUsage")
-        if model_usage and isinstance(model_usage, dict) and len(model_usage) > 0:
+        if isinstance(model_usage, dict) and model_usage:
             return list(model_usage.keys())[0]
         if payload.get("model"):
             return payload.get("model")
@@ -181,11 +203,7 @@ def is_free_or_local_model(actual_model: str = None, provider: str = None) -> bo
 
 
 def format_metrics(
-    payload: dict,
-    elapsed_sec: float,
-    actual_model: str = None,
-    provider: str = None,
-    recovered_turns: int = None,
+    payload: dict, elapsed_sec: float, actual_model: str = None, provider: str = None, recovered_turns: int = None
 ) -> str:
     """Build concise telemetry snippet: duration, turns, optional cost (omitting fake USD on :free/local)."""
     parts = []
@@ -201,13 +219,11 @@ def format_metrics(
     if isinstance(num_turns, int) and num_turns > 0:
         parts.append(f"{num_turns} turn{'s' if num_turns != 1 else ''}")
 
-    is_free_or_local = is_free_or_local_model(actual_model=actual_model, provider=provider)
     cost = payload.get("total_cost_usd") if isinstance(payload, dict) else None
-    if is_free_or_local:
+    if is_free_or_local_model(actual_model=actual_model, provider=provider):
         parts.append("free")
     elif isinstance(cost, (int, float)) and cost > 0:
         parts.append(f"est. ${cost:.4f}")
-
     return " · ".join(parts)
 
 
@@ -219,24 +235,17 @@ def truncate_error(text: str, max_lines: int = 12) -> str:
         for line in cleaned.splitlines()
         if line.strip() and not line.startswith("[claude-code:") and not line.startswith("auth:")
     ]
-    if not lines:
-        return "(no error output recorded)"
-    return "\n".join("  " + line for line in lines[-max_lines:])
+    return "\n".join("  " + line for line in lines[-max_lines:]) if lines else "(no error output recorded)"
 
 
-def format_delivery_report(
-    text: str,
-    max_lines: int = None,
-    max_chars: int = None,
-) -> str:
+def format_delivery_report(text: str, max_lines: int = None, max_chars: int = None) -> str:
     """Clean and return the full Markdown delivery report (no truncation unless explicitly requested)."""
     cleaned = ANSI_ESCAPE.sub("", text or "").strip()
-    filtered_lines = []
-    for line in cleaned.splitlines():
-        if line.startswith("[claude-code:") or line.startswith("auth:") or line.startswith("crouter:"):
-            continue
-        filtered_lines.append(line)
-
+    filtered_lines = [
+        line
+        for line in cleaned.splitlines()
+        if not (line.startswith("[claude-code:") or line.startswith("auth:") or line.startswith("crouter:"))
+    ]
     if not filtered_lines:
         return "Subagent completed the task with no text output."
 
@@ -248,5 +257,100 @@ def format_delivery_report(
         if max_chars and max_chars > 0 and len(truncated) > max_chars:
             truncated = truncated[:max_chars].rstrip()
         return truncated + "\n\n... (Delivery report capped per explicit --max-output-chars limit)"
-
     return joined
+
+
+def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
+    """Render either the `--json` structured envelope or the Markdown run report from `outcome`."""
+    success = outcome["success"]
+    payload = outcome["payload"]
+    actual_model = outcome["actual_model"]
+    eff_provider = outcome["eff_provider"]
+    effective_turns = outcome["effective_turns"]
+    elapsed_sec = outcome["elapsed_sec"]
+    numeric_id = outcome["numeric_id"]
+    display_title = outcome["display_title"]
+    target_cwd = outcome["target_cwd"]
+    worktree_path = outcome["worktree_path"]
+    worktree_branch = outcome["worktree_branch"]
+    git_summary = outcome["git_summary"]
+    git_files = outcome["git_files"]
+    result_text = outcome["result_text"]
+    max_output_chars = outcome["max_output_chars"]
+    last_activity = outcome["last_activity"]
+    error_blob = outcome["error_blob"]
+
+    if json_output:
+        duration_ms = payload.get("duration_ms") if isinstance(payload, dict) else None
+        num_turns = (payload.get("num_turns") if isinstance(payload, dict) else None) or effective_turns
+        cost = payload.get("total_cost_usd") if isinstance(payload, dict) else None
+        free_or_local = is_free_or_local_model(actual_model, eff_provider)
+        envelope = {
+            "ok": success,
+            "status": "success" if success else outcome["final_status"],
+            "exitCode": 0 if success else 1,
+            "session": {
+                "id": numeric_id,
+                "uuid": outcome["session_uuid"],
+                "title": display_title,
+                "cwd": target_cwd,
+                "worktreePath": worktree_path,
+                "worktreeBranch": worktree_branch,
+            },
+            "route": {
+                "source": outcome["route_source"],
+                "backend": outcome["eff_backend"],
+                "provider": eff_provider,
+                "model": actual_model,
+                "strictMcp": outcome["eff_strict_mcp"],
+                "chrome": outcome["chrome"],
+            },
+            "metrics": {
+                "elapsedSec": round(elapsed_sec, 2),
+                "durationMs": duration_ms,
+                "turns": num_turns,
+                "costUsd": None if free_or_local else cost,
+                "isFreeOrLocal": free_or_local,
+            },
+            "git": {
+                "summary": git_summary,
+                "files": [{"status": sc, "path": p} for sc, p in git_files],
+            },
+            "report": format_delivery_report(result_text, max_chars=max_output_chars) if success else "",
+            "lastActivity": last_activity,
+            "error": None if success else truncate_error(error_blob),
+        }
+        return json.dumps(envelope, indent=2, ensure_ascii=False)
+
+    status_label = "SUCCESS" if success else "FAILED"
+    session_label = f"#{numeric_id} (\"{display_title}\")" if numeric_id else (f"\"{display_title}\"" if display_title else "")
+    session_str = f" Session {session_label} |" if session_label else ""
+    metrics_str = format_metrics(payload, elapsed_sec, actual_model=actual_model, provider=eff_provider, recovered_turns=effective_turns)
+    metrics_suffix = f" | {metrics_str}" if metrics_str else ""
+    lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{actual_model}`{metrics_suffix}"]
+
+    if worktree_path:
+        branch_part = f" (branch: `{worktree_branch}`)" if worktree_branch else ""
+        lines.append(f"**Worktree:** `{worktree_path}`{branch_part}")
+
+    if git_summary:
+        lines.append(f"**Git Changes:** {git_summary}")
+        for status_code, path in git_files[:15]:
+            lines.append(f"  * `{status_code}` {path}")
+        if len(git_files) > 15:
+            lines.append(f"  * ... and {len(git_files) - 15} more files")
+        lines.append("")
+
+    if not success:
+        if last_activity:
+            lines.append(f"**Last Activity Before Interruption:** {last_activity}")
+        if numeric_id:
+            cwd_hint = f"-C {shlex.quote(target_cwd)} " if target_cwd != os.path.realpath(os.getcwd()) else ""
+            lines.append(f"**Resume:** `claude-subagent send {numeric_id} {cwd_hint}\"Continue from where you stopped.\"`")
+        lines.append("**Error (Actionable Details):**")
+        lines.append(truncate_error(error_blob))
+    else:
+        lines.append("**Subagent Delivery & Review Report:**")
+        lines.append(format_delivery_report(result_text, max_chars=max_output_chars))
+
+    return "\n".join(lines)

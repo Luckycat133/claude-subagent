@@ -5,35 +5,23 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from claude_subagent import cli, sessions
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from support import SessionSandboxTestCase  # noqa: E402
+from claude_subagent import cli, sessions  # noqa: E402
 
 
-class SessionAdmissionTests(unittest.TestCase):
-    def setUp(self):
-        workspace = tempfile.TemporaryDirectory()
-        self.addCleanup(workspace.cleanup)
-        self.cwd = workspace.name
-        env = patch.dict(os.environ, {
-            "CLAUDE_SUBAGENT_STATE_DIR": str(Path(self.cwd) / "state"),
-            "CLAUDE_SUBAGENT_CONFIG": str(Path(self.cwd) / "config.json"),
-        })
-        env.start()
-        self.addCleanup(env.stop)
-        self.sid = "11111111-2222-3333-4444-555555555555"
-
+class SessionAdmissionTests(SessionSandboxTestCase):
     def start(self, token, pid=None):
         return sessions.register_running_session(
             self.cwd, self.sid, "task", "fake", pid=pid, run_token=token,
         )
-
-    def entry(self):
-        return sessions.resolve_session_entry(self.cwd, "1")
 
     def test_live_leader_or_surviving_group_keeps_original_owner(self):
         for leader, group in ((True, False), (False, True)):
@@ -80,10 +68,13 @@ class SessionAdmissionTests(unittest.TestCase):
         group.assert_not_called()
         self.assertEqual(self.entry()["run_token"], "second")
 
-    @unittest.skipIf(sessions._file_lock.__module__ != "claude_subagent.file_storage" or os.name == "nt",
-                     "POSIX registry locking")
+    @unittest.skipIf(
+        sessions._file_lock.__module__ != "claude_subagent.file_storage" or os.name == "nt",
+        "POSIX registry locking",
+    )
     def test_concurrent_claims_admit_only_one_starting_round(self):
         barrier = threading.Barrier(8)
+
         def claim(index):
             barrier.wait()
             try:
@@ -91,6 +82,7 @@ class SessionAdmissionTests(unittest.TestCase):
                 return str(index)
             except sessions.SessionBusyError:
                 return None
+
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(claim, range(8)))
         winners = [result for result in results if result is not None]
@@ -106,7 +98,9 @@ class SessionAdmissionTests(unittest.TestCase):
                 before = self.entry()
                 with ExitStack() as stack:
                     stack.enter_context(patch.object(cli, "load_config", return_value={}))
-                    stack.enter_context(patch.object(cli, "resolve_effective_route", return_value=("native", None, "fake", None, "test")))
+                    stack.enter_context(
+                        patch.object(cli, "resolve_effective_route", return_value=("native", None, "fake", None, "test"))
+                    )
                     stack.enter_context(patch.object(cli, "build_command", return_value=["never-executed"]))
                     stack.enter_context(patch.object(cli, "get_git_head", return_value=None))
                     launch = stack.enter_context(patch.object(cli, "run_subprocess_streaming"))
@@ -116,3 +110,7 @@ class SessionAdmissionTests(unittest.TestCase):
                 self.assertIn("active or unconfirmed round", json.loads(output)["error"])
                 launch.assert_not_called()
                 self.assertEqual(self.entry(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

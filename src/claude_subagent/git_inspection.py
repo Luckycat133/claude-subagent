@@ -143,13 +143,12 @@ def get_git_changes(target_dir: str, base_head: str = None, pre_snapshot: dict =
             commit_note = f"{n_commits} commit(s) ({c_files} file(s), +{c_add}/-{c_del})"
 
         if pre_snapshot is not None and len(pre_snapshot) > 0:
-            delta_items = []
-            for path, sig in post_snap.items():
-                if path not in pre_snapshot or pre_snapshot[path] != sig:
-                    delta_items.append((sig[0], path))
-            for path in pre_snapshot:
-                if path not in post_snap:
-                    delta_items.append(("R/clean", path))
+            delta_items = [
+                (sig[0], path)
+                for path, sig in post_snap.items()
+                if path not in pre_snapshot or pre_snapshot[path] != sig
+            ]
+            delta_items.extend(("R/clean", path) for path in pre_snapshot if path not in post_snap)
 
             parts = []
             if delta_items:
@@ -158,9 +157,7 @@ def get_git_changes(target_dir: str, base_head: str = None, pre_snapshot: dict =
                 )
             if commit_note:
                 parts.append(commit_note)
-            if not parts:
-                return "", []
-            return "; ".join(parts), delta_items
+            return ("; ".join(parts), delta_items) if parts else ("", [])
 
         added = 0
         deleted = 0
@@ -177,10 +174,51 @@ def get_git_changes(target_dir: str, base_head: str = None, pre_snapshot: dict =
             parts.append(f"{len(file_items)} working-tree file(s) changed, +{added}/-{deleted}")
         if commit_note:
             parts.append(commit_note)
-
-        if not parts:
-            return "", []
-
-        return "; ".join(parts), file_items
+        return ("; ".join(parts), file_items) if parts else ("", [])
     except Exception:
         return "", []
+
+
+def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path: str = None, *, head_fn=None) -> dict:
+    """Snapshot repository HEAD, worktrees, and pre-existing dirty tree before a subagent run."""
+    resolve_head = get_git_head if head_fn is None else head_fn
+    base_head = resolve_head(target_cwd)
+    is_git_repo = base_head is not None
+    active_prior_wt = prior_worktree_path if (prior_worktree_path and os.path.isdir(prior_worktree_path)) else None
+    git_snap_dir = active_prior_wt or target_cwd
+    return {
+        "is_git_repo": is_git_repo,
+        "base_head": base_head,
+        "active_prior_wt": active_prior_wt,
+        "wt_base_head": resolve_head(active_prior_wt) if (is_git_repo and active_prior_wt) else base_head,
+        "pre_worktrees": list_git_worktrees(target_cwd) if (is_git_repo and worktree_arg) else [],
+        "pre_git_snap": None if (not is_git_repo or worktree_arg) else snapshot_git_state(git_snap_dir),
+    }
+
+
+def resolve_git_outcome(target_cwd: str, worktree_arg, baseline: dict, payload: dict = None) -> tuple:
+    """Resolve post-run `(worktree_path, worktree_branch, git_inspect_dir, git_summary, git_files)`."""
+    is_git_repo = baseline["is_git_repo"]
+    active_prior_wt = baseline["active_prior_wt"]
+    new_wt_path, new_wt_branch = (
+        detect_worktree_info(target_cwd, worktree_arg, baseline["pre_worktrees"], payload)
+        if is_git_repo
+        else (None, None)
+    )
+    worktree_path = new_wt_path or active_prior_wt
+    worktree_branch = new_wt_branch
+    if worktree_path and not worktree_branch and is_git_repo:
+        real_wt = os.path.realpath(worktree_path)
+        worktree_branch = next(
+            (w.get("branch") for w in list_git_worktrees(target_cwd) if os.path.realpath(w["path"]) == real_wt),
+            None,
+        )
+
+    git_inspect_dir = worktree_path or target_cwd
+    if not is_git_repo:
+        return worktree_path, worktree_branch, git_inspect_dir, "", []
+
+    eff_base_head = baseline["wt_base_head"] if (active_prior_wt and not new_wt_path) else baseline["base_head"]
+    eff_pre_snap = None if new_wt_path else baseline["pre_git_snap"]
+    git_summary, git_files = get_git_changes(git_inspect_dir, base_head=eff_base_head, pre_snapshot=eff_pre_snap)
+    return worktree_path, worktree_branch, git_inspect_dir, git_summary, git_files

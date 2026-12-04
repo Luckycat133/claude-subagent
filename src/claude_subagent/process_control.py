@@ -1,92 +1,116 @@
-"""Process group signalling, liveness and bounded shutdown."""
+"""Process group signalling, liveness, bounded shutdown, and streaming execution."""
 import os
 import signal
 import subprocess
+import threading
 import time
 
 
-def _is_pid_alive(pid) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
+def _is_valid_pid(pid) -> bool:
+    """Return True only for strictly positive integer PIDs (excluding bool subclasses)."""
+    return type(pid) is int and pid > 0
+
+
+def _read_linux_proc_stat(pid: int):
+    """Return (state_char, pgrp_int) from `/proc/<pid>/stat` on Linux, or None if unavailable."""
+    stat_path = f"/proc/{pid}/stat"
+    if not os.path.isfile(stat_path):
+        return None
     try:
-        os.kill(pid, 0)
+        with open(stat_path, "r", encoding="utf-8", errors="replace") as stream:
+            raw = stream.read()
+        rparen = raw.rfind(")")
+        fields = raw[rparen + 2:].split() if rparen != -1 else []
+        return (fields[0], int(fields[2])) if len(fields) >= 3 else None
+    except Exception:
+        return None
+
+
+def _probe_os_kill(kill_fn, target: int) -> bool:
+    try:
+        kill_fn(target, 0)
         return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
     except OSError:
+        return False
+
+
+def _is_pid_alive(pid) -> bool:
+    if not _is_valid_pid(pid) or not _probe_os_kill(os.kill, pid):
+        return False
+    stat_info = _read_linux_proc_stat(pid)
+    return not (stat_info is not None and stat_info[0] == "Z")
+
+
+def _pgid_alive(pgid: int) -> bool:
+    if not _is_valid_pid(pgid) or not hasattr(os, "killpg") or not _probe_os_kill(os.killpg, pgid):
+        return False
+    if os.path.isdir("/proc"):
+        matched_any = False
+        try:
+            for name in os.listdir("/proc"):
+                if not name.isdigit():
+                    continue
+                stat_info = _read_linux_proc_stat(int(name))
+                if stat_info is None or stat_info[1] != pgid:
+                    continue
+                matched_any = True
+                if stat_info[0] != "Z":
+                    return True
+            if matched_any:
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _try_killpg(pgid: int, sig: int) -> bool:
+    if not hasattr(os, "killpg"):
+        return False
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except ProcessLookupError:
+        return True
+    except Exception:
         return False
 
 
 def _signal_pid_group(pid: int, sig: int):
-    if hasattr(os, "killpg"):
+    if not _try_killpg(pid, sig):
         try:
-            os.killpg(pid, sig)
-            return
-        except ProcessLookupError:
-            return
+            os.kill(pid, sig)
         except Exception:
             pass
-    try:
-        os.kill(pid, sig)
-    except Exception:
-        pass
 
 
 def _signal_process_group(proc: subprocess.Popen, sig: int):
-    if hasattr(os, "killpg"):
+    if not _try_killpg(proc.pid, sig):
         try:
-            os.killpg(proc.pid, sig)
-            return
-        except ProcessLookupError:
-            return
+            proc.kill() if sig == signal.SIGKILL else proc.terminate()
         except Exception:
             pass
-    try:
-        if sig == signal.SIGKILL:
-            proc.kill()
-        else:
-            proc.terminate()
-    except Exception:
-        pass
 
 
-def _pgid_alive(pgid: int) -> bool:
-    if not hasattr(os, "killpg"):
-        return False
-    try:
-        os.killpg(pgid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
-def _terminate_pid_group(pid: int, grace_sec: float = 2.0) -> bool:
-    """Best-effort SIGINT -> SIGTERM -> SIGKILL teardown for an externally stopped session PID.
-
-    Returns True only when the process group is confirmed gone. A group that
-    survives the final SIGKILL grace window is reported as still alive instead of
-    being silently treated as stopped, so callers never mark a live worker dead.
-    """
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
-        _signal_pid_group(pid, sig)
-        deadline = time.monotonic() + grace_sec
-        while time.monotonic() < deadline:
-            if not _pgid_alive(pid) and not _is_pid_alive(pid):
-                return True
-            time.sleep(0.05)
-    # Give the uninterruptible case one last bounded chance before reporting failure.
+def _wait_until_group_gone(pid: int, grace_sec: float) -> bool:
     deadline = time.monotonic() + grace_sec
     while time.monotonic() < deadline:
         if not _pgid_alive(pid) and not _is_pid_alive(pid):
             return True
         time.sleep(0.05)
     return not _pgid_alive(pid) and not _is_pid_alive(pid)
+
+
+def _terminate_pid_group(pid: int, grace_sec: float = 2.0) -> bool:
+    """Escalate SIGINT -> SIGTERM -> SIGKILL for a session PID; return True iff confirmed gone."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        _signal_pid_group(pid, sig)
+        if _wait_until_group_gone(pid, grace_sec):
+            return True
+    return _wait_until_group_gone(pid, grace_sec)
 
 
 def _terminate_process_group(proc: subprocess.Popen, threads: list, grace_sec: float = 3.0):
@@ -99,8 +123,8 @@ def _terminate_process_group(proc: subprocess.Popen, threads: list, grace_sec: f
                 proc.wait()
             except Exception:
                 pass
-            for t in threads:
-                t.join(timeout=2)
+            for thread in threads:
+                thread.join(timeout=2)
             return
 
         deadline = time.monotonic() + wait_sec
@@ -110,9 +134,78 @@ def _terminate_process_group(proc: subprocess.Popen, threads: list, grace_sec: f
             continue
 
         while time.monotonic() < deadline:
-            for t in threads:
-                t.join(timeout=0.05)
-            pipes_closed = not any(t.is_alive() for t in threads)
-            if pipes_closed and not _pgid_alive(pgid):
+            for thread in threads:
+                thread.join(timeout=0.05)
+            if not any(thread.is_alive() for thread in threads) and not _pgid_alive(pgid):
                 return
             time.sleep(0.05)
+
+
+def _drain_stream(stream, chunks: list, on_line=None):
+    try:
+        for line in iter(stream.readline, ""):
+            chunks.append(line)
+            if on_line is not None:
+                try:
+                    on_line(line)
+                except Exception:
+                    pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def run_subprocess_streaming(cmd, cwd, timeout=None, on_line=None, on_start=None):
+    """Launch cmd in its own process group, streaming stdout lines while avoiding pipe deadlocks."""
+    env = os.environ.copy()
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    effective_timeout = timeout if (timeout is not None and timeout > 0) else None
+    popen_kwargs = {
+        "cwd": cwd,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "bufsize": 1,
+        "env": env,
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    if on_start is not None:
+        try:
+            on_start(proc.pid)
+        except Exception:
+            pass
+
+    stdout_chunks, stderr_chunks = [], []
+    t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, stdout_chunks, on_line), daemon=True)
+    t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    threads = [t_out, t_err]
+
+    timed_out = False
+    try:
+        proc.wait(timeout=effective_timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _terminate_process_group(proc, threads, grace_sec=3.0)
+    except KeyboardInterrupt:
+        _terminate_process_group(proc, threads, grace_sec=2.0)
+        raise
+
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
+    stdout_text, stderr_text = "".join(stdout_chunks), "".join(stderr_chunks)
+    if timed_out:
+        return -1, stdout_text, f"{stderr_text}\n[claude-subagent] Timed out after {timeout}s; terminated subprocess group."
+    return proc.returncode, stdout_text, stderr_text
+
+
+def run_subprocess_safely(cmd, cwd, timeout=None):
+    """Launch cmd in its own process group; strip TMUX so tmux hooks never fire for headless runs."""
+    return run_subprocess_streaming(cmd, cwd, timeout=timeout)

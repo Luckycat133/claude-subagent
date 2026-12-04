@@ -1,70 +1,56 @@
 """Persistent route configuration and read-only executable discovery."""
 import datetime
-import json
 import os
 import shutil
 import subprocess
 
 from . import __version__
-from .file_storage import _file_lock, _write_json_atomic
+from .file_storage import _file_lock, _read_json_dict, _write_json_atomic, resolve_xdg_path
 
 NATIVE_CLAUDE_MODEL_ALIASES = ("sonnet", "opus", "haiku", "fable")
 
 
+def _is_executable_file(path: str) -> bool:
+    return bool(path and os.path.isfile(path) and os.access(path, os.X_OK))
+
+
+def _locate_executable(name: str, env_var: str, *, strict_override: bool, fallback: str) -> str:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        expanded = os.path.expanduser(override)
+        if strict_override:
+            return expanded if _is_executable_file(expanded) else ""
+        return expanded
+    found = shutil.which(name)
+    if found and _is_executable_file(found):
+        return found
+    local_bin = os.path.expanduser(f"~/.local/bin/{name}")
+    if _is_executable_file(local_bin):
+        return local_bin
+    return fallback
+
+
 def get_config_path() -> str:
     """Resolve persistent user config path (env override or XDG config dir)."""
-    override = os.environ.get("CLAUDE_SUBAGENT_CONFIG", "").strip()
-    if override:
-        return os.path.expanduser(override)
-    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    base = os.path.expanduser(xdg_config) if xdg_config else os.path.expanduser("~/.config")
-    return os.path.join(base, "claude-subagent", "config.json")
+    return resolve_xdg_path("CLAUDE_SUBAGENT_CONFIG", "XDG_CONFIG_HOME", "~/.config", "claude-subagent", "config.json")
 
 
 def find_crouter() -> str:
     """Locate optional `crouter` executable unless disabled via CLAUDE_SUBAGENT_NO_CROUTER=1."""
     if os.environ.get("CLAUDE_SUBAGENT_NO_CROUTER", "").strip().lower() in ("1", "true", "yes"):
         return ""
-    override = os.environ.get("CLAUDE_SUBAGENT_CROUTER", "").strip()
-    if override:
-        expanded = os.path.expanduser(override)
-        return expanded if (os.path.exists(expanded) and os.access(expanded, os.X_OK)) else ""
-    found = shutil.which("crouter")
-    if found:
-        return found
-    local_bin = os.path.expanduser("~/.local/bin/crouter")
-    if os.path.exists(local_bin) and os.access(local_bin, os.X_OK):
-        return local_bin
-    return ""
+    return _locate_executable("crouter", "CLAUDE_SUBAGENT_CROUTER", strict_override=True, fallback="")
 
 
 def find_claude() -> str:
     """Locate the `claude` CLI executable."""
-    override = os.environ.get("CLAUDE_SUBAGENT_CLAUDE", "").strip()
-    if override:
-        return os.path.expanduser(override)
-    found = shutil.which("claude")
-    if found:
-        return found
-    local_bin = os.path.expanduser("~/.local/bin/claude")
-    if os.path.exists(local_bin) and os.access(local_bin, os.X_OK):
-        return local_bin
-    return "claude"
+    return _locate_executable("claude", "CLAUDE_SUBAGENT_CLAUDE", strict_override=False, fallback="claude")
 
 
 def load_config() -> dict:
     """Load persistent configuration dict, or return None if not yet configured."""
-    cfg_path = get_config_path()
-    if not os.path.isfile(cfg_path):
-        return None
-    try:
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict) and data.get("configured"):
-            return data
-    except Exception:
-        pass
-    return None
+    data = _read_json_dict(get_config_path())
+    return data if (data and data.get("configured")) else None
 
 
 def save_config(data: dict) -> str:
@@ -105,62 +91,45 @@ def _parse_crouter_list(output: str) -> list:
     return providers
 
 
+def _probe_command_stdout(cmd: list, timeout: int = 5):
+    """Execute a read-only probe command and return stdout text on exit 0, else None."""
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+        )
+        return proc.stdout if proc.returncode == 0 else None
+    except Exception:
+        return None
+
+
 def discover_environment(crouter_path: str = None, claude_path: str = None) -> dict:
     """Read-only inspection of available Claude CLI, crouter providers/models, agents, and config."""
     resolved_claude = find_claude() if claude_path is None else claude_path
     resolved_crouter = find_crouter() if crouter_path is None else crouter_path
 
-    claude_version = None
-    claude_available = False
-    try:
-        proc = subprocess.run(
-            [resolved_claude, "--version"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode == 0:
-            claude_available = True
-            claude_version = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else "unknown"
-    except Exception:
-        pass
+    ver_out = _probe_command_stdout([resolved_claude, "--version"])
+    claude_available = ver_out is not None
+    claude_version = (ver_out.strip().splitlines()[0] if ver_out.strip() else "unknown") if claude_available else None
 
     crouter_info = {"installed": False, "path": None, "activeSelection": None, "providers": []}
-    if resolved_crouter and os.path.exists(resolved_crouter) and os.access(resolved_crouter, os.X_OK):
+    if _is_executable_file(resolved_crouter):
         crouter_info["installed"] = True
         crouter_info["path"] = resolved_crouter
-        try:
-            u_proc = subprocess.run(
-                [resolved_crouter, "use"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=5,
-            )
-            if u_proc.returncode == 0 and u_proc.stdout.strip():
-                crouter_info["activeSelection"] = u_proc.stdout.strip().splitlines()[0]
-        except Exception:
-            pass
-        try:
-            l_proc = subprocess.run(
-                [resolved_crouter, "list"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=5,
-            )
-            if l_proc.returncode == 0:
-                crouter_info["providers"] = _parse_crouter_list(l_proc.stdout)
-        except Exception:
-            pass
+        use_out = _probe_command_stdout([resolved_crouter, "use"])
+        if use_out and use_out.strip():
+            crouter_info["activeSelection"] = use_out.strip().splitlines()[0]
+        list_out = _probe_command_stdout([resolved_crouter, "list"])
+        if list_out is not None:
+            crouter_info["providers"] = _parse_crouter_list(list_out)
 
     agents = []
     agents_dir = os.path.expanduser("~/.claude/agents")
     if os.path.isdir(agents_dir):
-        for fname in sorted(os.listdir(agents_dir)):
-            if fname.endswith(".md"):
-                agents.append(fname[:-3])
+        agents = [fname[:-3] for fname in sorted(os.listdir(agents_dir)) if fname.endswith(".md")]
 
     cfg = load_config()
     return {
@@ -178,16 +147,31 @@ def discover_environment(crouter_path: str = None, claude_path: str = None) -> d
     }
 
 
+def format_route_summary(route: dict) -> str:
+    """Format a defaultRoute dict consistently across discovery, models, and doctor reports."""
+    return (
+        f"`{route.get('backend')}` / "
+        f"`{route.get('provider') or 'auto'}` / "
+        f"`{route.get('model') or 'provider-default'}`"
+    )
+
+
+def format_crouter_provider_lines(providers: list) -> list:
+    return [
+        f"  - `{p['provider']}` ({p['status']}, auth={p['auth']}) → `{p['defaultModel']}`"
+        for p in (providers or [])
+    ]
+
+
 def format_discovery_report(env_info: dict) -> str:
     """Format human/agent-readable discovery summary."""
-    lines = ["### claude-subagent Environment Discovery"]
-    lines.append(f"- **Config Path**: `{env_info['configPath']}` (configured: `{env_info['configured']}`)")
     cl = env_info["claude"]
     ver_suffix = f", {cl['version']}" if cl.get("version") else ""
-    lines.append(
-        f"- **Claude Code CLI**: {'available' if cl['available'] else 'NOT FOUND'} "
-        f"(`{cl['path']}`{ver_suffix})"
-    )
+    lines = [
+        "### claude-subagent Environment Discovery",
+        f"- **Config Path**: `{env_info['configPath']}` (configured: `{env_info['configured']}`)",
+        f"- **Claude Code CLI**: {'available' if cl['available'] else 'NOT FOUND'} (`{cl['path']}`{ver_suffix})",
+    ]
     cr = env_info["crouter"]
     if cr["installed"]:
         lines.append(
@@ -195,10 +179,7 @@ def format_discovery_report(env_info: dict) -> str:
         )
         if cr["providers"]:
             lines.append("- **Configured crouter Providers & Default Models**:")
-            for p in cr["providers"]:
-                lines.append(
-                    f"  - `{p['provider']}` ({p['status']}, auth={p['auth']}) → `{p['defaultModel']}`"
-                )
+            lines.extend(format_crouter_provider_lines(cr["providers"]))
     else:
         lines.append("- **crouter**: not installed (optional — native `claude` works directly)")
 
@@ -280,9 +261,13 @@ def build_config_payload(
 
 def _is_native_claude_model(model: str) -> bool:
     norm = (model or "").strip().lower()
-    if not norm:
-        return False
-    return norm in NATIVE_CLAUDE_MODEL_ALIASES or norm.startswith("claude-")
+    return bool(norm) and (norm in NATIVE_CLAUDE_MODEL_ALIASES or norm.startswith("claude-"))
+
+
+def _infer_backend_for_provider(provider: str = None) -> str:
+    if provider == "claude":
+        return "native"
+    return "crouter" if find_crouter() else "native"
 
 
 def resolve_effective_route(
@@ -297,7 +282,6 @@ def resolve_effective_route(
     Raises RuntimeError("SETUP_REQUIRED") if unconfigured and no explicit override/bypass is given.
     """
     explicit_override = bool(cli_provider or cli_model)
-
     if config is None and not explicit_override and not allow_unconfigured:
         raise RuntimeError("SETUP_REQUIRED")
 
@@ -307,30 +291,20 @@ def resolve_effective_route(
 
     if explicit_override:
         if cli_provider:
-            backend = "native" if cli_provider == "claude" else ("crouter" if find_crouter() else "native")
-            return backend, cli_provider, cli_model, cfg_perm, "cli-override"
-
-        # -m/--model without --provider: auto-route native Claude aliases/models, else inherit default provider
+            return _infer_backend_for_provider(cli_provider), cli_provider, cli_model, cfg_perm, "cli-override"
         if _is_native_claude_model(cli_model):
             return "native", "claude", cli_model, cfg_perm, "cli-override"
-
         inherited_provider = default_route.get("provider")
-        inherited_backend = default_route.get("backend")
-        if inherited_backend:
-            backend = inherited_backend
-        else:
-            backend = "native" if inherited_provider == "claude" else ("crouter" if find_crouter() else "native")
+        backend = default_route.get("backend") or _infer_backend_for_provider(inherited_provider)
         return backend, inherited_provider, cli_model, cfg_perm, "cli-override"
 
     if config is None:
-        backend = "crouter" if find_crouter() else "native"
-        return backend, None, None, cfg_perm, "unconfigured-bypass"
+        return _infer_backend_for_provider(), None, None, cfg_perm, "unconfigured-bypass"
 
     scenario_overrides = policies.get("scenarioOverrides") or {}
-
-    if agent and agent in scenario_overrides and isinstance(scenario_overrides[agent], dict):
+    if agent and isinstance(scenario_overrides.get(agent), dict):
         sc = scenario_overrides[agent]
-        sc_backend = sc.get("backend") or default_route.get("backend") or ("crouter" if find_crouter() else "native")
+        sc_backend = sc.get("backend") or default_route.get("backend") or _infer_backend_for_provider()
         return (
             sc_backend,
             sc.get("provider", default_route.get("provider")),
