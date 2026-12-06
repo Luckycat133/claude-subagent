@@ -1,5 +1,7 @@
 """Inspect Git worktrees and summarize changes made during a subagent run."""
+from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -8,21 +10,19 @@ import subprocess
 def _run_git(target_dir: str, *args: str):
     return subprocess.run(
         ["git", *args],
+        check=False,
         cwd=target_dir,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         timeout=5,
     )
 
 
 def get_git_head(target_dir: str):
-    try:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         proc = _run_git(target_dir, "rev-parse", "HEAD")
         if proc.returncode == 0:
             return proc.stdout.strip()
-    except Exception:
-        pass
     return None
 
 
@@ -50,11 +50,11 @@ def list_git_worktrees(target_dir: str) -> list:
         if current.get("path"):
             entries.append(current)
         return entries
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return []
 
 
-def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict = None) -> tuple:
+def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
     """Locate the active worktree (path, branch) created/used by `claude --worktree`."""
     if not worktree_arg:
         return None, None
@@ -121,11 +121,11 @@ def snapshot_git_state(target_dir: str):
                 sig = (status_code, None, None)
             snap[path] = sig
         return snap
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
 
-def get_git_changes(target_dir: str, base_head: str = None, pre_snapshot: dict = None):
+def get_git_changes(target_dir: str, base_head: str | None = None, pre_snapshot: dict | None = None):
     """Return compact diff summary (run-delta aware when pre_snapshot given) and per-file status list."""
     try:
         post_snap = snapshot_git_state(target_dir)
@@ -175,11 +175,11 @@ def get_git_changes(target_dir: str, base_head: str = None, pre_snapshot: dict =
         if commit_note:
             parts.append(commit_note)
         return ("; ".join(parts), file_items) if parts else ("", [])
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError):
         return "", []
 
 
-def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path: str = None, *, head_fn=None) -> dict:
+def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path: str | None = None, *, head_fn=None) -> dict:
     """Snapshot repository HEAD, worktrees, and pre-existing dirty tree before a subagent run."""
     resolve_head = get_git_head if head_fn is None else head_fn
     base_head = resolve_head(target_cwd)
@@ -196,7 +196,7 @@ def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path
     }
 
 
-def resolve_git_outcome(target_cwd: str, worktree_arg, baseline: dict, payload: dict = None) -> tuple:
+def resolve_git_outcome(target_cwd: str, worktree_arg, baseline: dict, payload: dict | None = None) -> tuple:
     """Resolve post-run `(worktree_path, worktree_branch, git_inspect_dir, git_summary, git_files)`."""
     is_git_repo = baseline["is_git_repo"]
     active_prior_wt = baseline["active_prior_wt"]

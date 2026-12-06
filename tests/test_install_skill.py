@@ -1,9 +1,8 @@
 import runpy
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-
 
 module_path = Path(__file__).resolve().parents[1] / "scripts" / "install_skill.py"
 mod_ns = runpy.run_path(str(module_path))

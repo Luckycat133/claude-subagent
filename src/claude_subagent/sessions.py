@@ -1,4 +1,7 @@
 """Workspace-scoped session registry, lifecycle transitions and display."""
+from __future__ import annotations
+
+import contextlib
 import datetime
 import hashlib
 import os
@@ -12,7 +15,12 @@ from .file_storage import (
     normalize_workspace,
     resolve_xdg_path,
 )
-from .process_control import _is_pid_alive, _is_valid_pid, _pgid_alive, _terminate_pid_group
+from .process_control import (
+    _is_pid_alive,
+    _is_valid_pid,
+    _pgid_alive,
+    _terminate_pid_group,
+)
 
 TAG_STRIP = re.compile(r"<[^>]+>")
 
@@ -83,24 +91,18 @@ def _mutate_registry(cwd: str, mutator):
 
 def load_registry(cwd: str) -> dict:
     reg_path = get_registry_path(cwd)
-    try:
-        with _file_lock(reg_path + ".lock", exclusive=False):
-            return _read_registry_unlocked(reg_path, cwd)
-    except Exception:
+    with _file_lock(reg_path + ".lock", exclusive=False):
         return _read_registry_unlocked(reg_path, cwd)
 
 
 def save_registry(cwd: str, data: dict):
     reg_path = get_registry_path(cwd)
     _stamp_registry_meta(data)
-    try:
-        with _file_lock(reg_path + ".lock", exclusive=True):
-            _write_json_atomic(reg_path, data)
-    except Exception:
+    with _file_lock(reg_path + ".lock", exclusive=True):
         _write_json_atomic(reg_path, data)
 
 
-def make_title(prompt: str, custom_title: str = None) -> str:
+def make_title(prompt: str, custom_title: str | None = None) -> str:
     """Extract a clean, human-readable title from custom_title or prompt text."""
     if custom_title and custom_title.strip():
         cleaned = re.sub(r"\s+", " ", custom_title.strip())
@@ -108,7 +110,7 @@ def make_title(prompt: str, custom_title: str = None) -> str:
 
     lines = [line.strip() for line in (prompt or "").splitlines() if line.strip()]
     first_line = lines[0] if lines else "Untitled Task"
-    first_line = re.sub(r"^(Goal:|Task:|Prompt:|Instructions?:|#+)\s*", "", first_line, flags=re.I).strip()
+    first_line = re.sub(r"^(Goal:|Task:|Prompt:|Instructions?:|#+)\s*", "", first_line, flags=re.IGNORECASE).strip()
     first_line = TAG_STRIP.sub("", first_line).strip()
     first_line = re.sub(r"[`*~]+", "", first_line).strip()
     first_line = re.sub(r"\s+", " ", first_line).strip() or "Task"
@@ -121,7 +123,7 @@ def _is_round_still_active(pid, *, is_pid_alive_fn=None, pgid_alive_fn=None) -> 
     return bool(pid_check(pid) or pgid_check(pid))
 
 
-def _enrich_session_entry(s: dict, workspace_cwd: str = None) -> dict:
+def _enrich_session_entry(s: dict, workspace_cwd: str | None = None) -> dict:
     entry = dict(s)
     raw_status = entry.get("status") or "completed"
     pid = entry.get("pid")
@@ -208,7 +210,12 @@ def list_sessions(cwd: str, show_all: bool = False):
 
 
 def clear_sessions(cwd: str) -> int:
-    """Remove all recorded numbered sessions for target workspace `cwd`, returning removed count."""
+    """Terminate any live running session process groups and clear recorded sessions for `cwd`."""
+    for entry in get_sessions_data(cwd):
+        pid = entry.get("pid")
+        if entry.get("status") == "running" and _is_valid_pid(pid) and _is_round_still_active(pid):
+            _terminate_pid_group(pid, grace_sec=2.0)
+
     def _clear(reg: dict):
         count = len(reg.get("sessions", []))
         reg["sessions"] = []
@@ -225,12 +232,12 @@ def _same_round(current: dict, observed: dict) -> bool:
     )
 
 
-def _matches_session_ref(entry: dict, ref: str, clean_ref: str = None) -> bool:
+def _matches_session_ref(entry: dict, ref: str, clean_ref: str | None = None) -> bool:
     norm = str(ref).lstrip("#").strip() if clean_ref is None else clean_ref
     return (norm.isdigit() and entry.get("id") == int(norm)) or entry.get("session_id") == ref
 
 
-def delete_session(cwd: str, ref: str, *, expected_entry: dict = None) -> bool:
+def delete_session(cwd: str, ref: str, *, expected_entry: dict | None = None) -> bool:
     """Delete a single numbered session (or UUID) from the registry for target workspace `cwd`."""
     clean_ref = str(ref).lstrip("#").strip()
 
@@ -335,8 +342,8 @@ def _write_session(
 
 def register_running_session(
     cwd: str, session_id: str, prompt: str, model: str,
-    existing_id: int = None, custom_title: str = None, worktree_path: str = None,
-    pid: int = None, run_token: str = None,
+    existing_id: int | None = None, custom_title: str | None = None, worktree_path: str | None = None,
+    pid: int | None = None, run_token: str | None = None,
 ) -> tuple:
     """Atomically pre-register or mark an active session as `running` before execution."""
     return _write_session(
@@ -345,7 +352,7 @@ def register_running_session(
     )
 
 
-def update_session_pid(cwd: str, numeric_id: int, pid: int, run_token: str = None):
+def update_session_pid(cwd: str, numeric_id: int, pid: int, run_token: str | None = None):
     """Attach live subprocess PID to an active running session entry."""
     if numeric_id is None or not _is_valid_pid(pid):
         return
@@ -359,16 +366,14 @@ def update_session_pid(cwd: str, numeric_id: int, pid: int, run_token: str = Non
                 return True, None
         return False, None
 
-    try:
+    with contextlib.suppress(OSError, ValueError):
         _mutate_registry(cwd, _attach)
-    except Exception:
-        pass
 
 
 def finalize_session(
     cwd: str, session_id: str, prompt: str, model: str, status: str = "completed",
-    existing_id: int = None, custom_title: str = None, worktree_path: str = None,
-    last_activity: str = None, turns_override: int = None, run_token: str = None,
+    existing_id: int | None = None, custom_title: str | None = None, worktree_path: str | None = None,
+    last_activity: str | None = None, turns_override: int | None = None, run_token: str | None = None,
 ) -> tuple:
     """Finalize a pre-registered (or unrecorded) session entry with final status and metadata."""
     return _write_session(
@@ -379,7 +384,7 @@ def finalize_session(
 
 def record_session(
     cwd: str, session_id: str, prompt: str, model: str,
-    existing_id: int = None, custom_title: str = None, worktree_path: str = None,
+    existing_id: int | None = None, custom_title: str | None = None, worktree_path: str | None = None,
 ) -> tuple:
     """Atomically record or update a session in the registry, returning (numeric_id, title)."""
     return _write_session(

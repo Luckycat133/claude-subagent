@@ -1,20 +1,21 @@
 """Atomic resume admission, using disposable state and no real agent calls."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 import json
 import os
-from pathlib import Path
 import sys
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from support import SessionSandboxTestCase  # noqa: E402
-from claude_subagent import cli, sessions  # noqa: E402
+from support import SessionSandboxTestCase
+
+from claude_subagent import cli, sessions
 
 
 class SessionAdmissionTests(SessionSandboxTestCase):

@@ -1,8 +1,10 @@
 """Atomic JSON persistence, advisory file locks, and workspace/XDG path helpers."""
-from contextlib import contextmanager
+from __future__ import annotations
+
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 
 try:
     import fcntl
@@ -10,7 +12,7 @@ except ImportError:  # Windows
     fcntl = None
 
 
-def normalize_workspace(cwd: str = None) -> str:
+def normalize_workspace(cwd: str | None = None) -> str:
     """Return canonical physical path for target workspace binding."""
     return os.path.realpath(cwd or os.getcwd())
 
@@ -48,7 +50,7 @@ def _read_json_dict(path: str):
         with open(path, "r", encoding="utf-8") as stream:
             data = json.load(stream)
         return data if isinstance(data, dict) else None
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return None
 
 

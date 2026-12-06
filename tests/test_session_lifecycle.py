@@ -1,20 +1,21 @@
 """Offline regressions for round ownership across stop, resume, worker exit, and concurrent races."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
-from pathlib import Path
 import sys
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from support import SessionSandboxTestCase  # noqa: E402
-from claude_subagent import cli, sessions  # noqa: E402
+from support import SessionSandboxTestCase
+
+from claude_subagent import cli, sessions
 
 
 class SessionLifecycleTests(SessionSandboxTestCase):
@@ -262,7 +263,7 @@ class SessionLifecycleTests(SessionSandboxTestCase):
                 sessions.clear_sessions(self.cwd)
                 self.seed_legacy_running()
 
-                def run_fake(cmd, cwd, timeout, on_line, on_start):
+                def run_fake(cmd, cwd, timeout, on_line, on_start, exit_path=exit_path):
                     old_token = self.entry()["run_token"]
                     on_start(101)
                     self.assertEqual(self.entry()["pid"], 101)
@@ -312,13 +313,15 @@ class SessionLifecycleTests(SessionSandboxTestCase):
                 "duration_ms": 120, "num_turns": 1, "session_id": self.sid, "result": "Resumed cleanly",
             }), ""
 
-        with patch.object(cli, "load_config", return_value={}), \
-                patch.object(cli, "resolve_effective_route", return_value=("native", None, "demo:free", None, "test")), \
-                patch.object(cli, "build_command", return_value=["never-executed"]), \
-                patch.object(cli, "get_git_head", return_value=None), \
-                patch.object(cli, "run_subprocess_streaming", side_effect=interrupted_stream):
-            with self.assertRaises(KeyboardInterrupt):
-                cli.execute_subagent("start work", cwd=self.cwd, quiet=True, json_output=True)
+        with (
+            patch.object(cli, "load_config", return_value={}),
+            patch.object(cli, "resolve_effective_route", return_value=("native", None, "demo:free", None, "test")),
+            patch.object(cli, "build_command", return_value=["never-executed"]),
+            patch.object(cli, "get_git_head", return_value=None),
+            patch.object(cli, "run_subprocess_streaming", side_effect=interrupted_stream),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            cli.execute_subagent("start work", cwd=self.cwd, quiet=True, json_output=True)
 
         interrupted = self.entry()
         self.assertEqual(interrupted["status"], "interrupted")
@@ -351,21 +354,21 @@ class SessionLifecycleTests(SessionSandboxTestCase):
             self.start(new_tok, pid=None)
             barrier = threading.Barrier(4)
 
-            def stale_pid():
+            def stale_pid(barrier=barrier, old_tok=old_tok):
                 barrier.wait()
                 sessions.update_session_pid(self.cwd, 1, 101, run_token=old_tok)
 
-            def stale_finalize():
+            def stale_finalize(barrier=barrier, old_tok=old_tok):
                 barrier.wait()
                 sessions.finalize_session(
                     self.cwd, self.sid, "stale", "stale-m", status="failed", existing_id=1, run_token=old_tok
                 )
 
-            def live_pid():
+            def live_pid(barrier=barrier, new_tok=new_tok):
                 barrier.wait()
                 sessions.update_session_pid(self.cwd, 1, 202, run_token=new_tok)
 
-            def competing_resume():
+            def competing_resume(barrier=barrier, round_idx=round_idx):
                 barrier.wait()
                 try:
                     self.start(f"intruder-{round_idx}", pid=303)

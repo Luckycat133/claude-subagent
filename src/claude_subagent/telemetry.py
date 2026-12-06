@@ -1,10 +1,10 @@
 """Read Claude JSON output and session transcripts, track live stream events, and format reports."""
+from __future__ import annotations
 
 import json
 import os
 import re
 import shlex
-
 
 ANSI_ESCAPE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
@@ -56,7 +56,7 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
 class StreamStateTracker:
     """Stateful accumulator for live `stream-json` NDJSON events during a subagent run."""
 
-    def __init__(self, initial_session_id: str = None):
+    def __init__(self, initial_session_id: str | None = None):
         self.session_id = initial_session_id
         self.model = None
         self.turns = 0
@@ -119,7 +119,7 @@ def _encode_claude_project_dir(cwd: str) -> str:
     return re.sub(r"[^a-zA-Z0-9-]", "-", os.path.abspath(cwd))
 
 
-def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: str = None) -> dict:
+def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: str | None = None) -> dict:
     """Inspect Claude Code's native session JSONL on timeout/crash to recover model, turns, and last activity."""
     if not session_uuid:
         return {}
@@ -148,13 +148,13 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
                 if etype == "cost-state":
                     mu = entry.get("modelUsage")
                     if isinstance(mu, dict) and mu:
-                        model = list(mu.keys())[0]
+                        model = next(iter(mu.keys()))
                 elif etype == "assistant":
                     num_turns += 1
                     msg_model, msg_act, _ = _extract_activity_from_assistant_message(entry.get("message"))
                     model = msg_model or model
                     last_activity = msg_act or last_activity
-    except Exception:
+    except (OSError, ValueError):
         return {"exists": True, "transcript_path": transcript_path}
 
     return {
@@ -167,7 +167,7 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
 
 
 def recover_transcript_with_worktree(
-    target_cwd: str, session_uuid: str, worktree_path: str = None, *, recover_fn=None
+    target_cwd: str, session_uuid: str, worktree_path: str | None = None, *, recover_fn=None
 ) -> dict:
     """Recover session transcript preferring `worktree_path` when present, falling back to `target_cwd`."""
     if not session_uuid:
@@ -185,13 +185,13 @@ def extract_actual_model(payload: dict, fallback_model: str) -> str:
     if isinstance(payload, dict):
         model_usage = payload.get("modelUsage")
         if isinstance(model_usage, dict) and model_usage:
-            return list(model_usage.keys())[0]
+            return next(iter(model_usage.keys()))
         if payload.get("model"):
             return payload.get("model")
     return fallback_model or "default"
 
 
-def is_free_or_local_model(actual_model: str = None, provider: str = None) -> bool:
+def is_free_or_local_model(actual_model: str | None = None, provider: str | None = None) -> bool:
     model_l = (actual_model or "").lower()
     prov_l = (provider or "").lower()
     return (
@@ -203,7 +203,7 @@ def is_free_or_local_model(actual_model: str = None, provider: str = None) -> bo
 
 
 def format_metrics(
-    payload: dict, elapsed_sec: float, actual_model: str = None, provider: str = None, recovered_turns: int = None
+    payload: dict, elapsed_sec: float, actual_model: str | None = None, provider: str | None = None, recovered_turns: int | None = None
 ) -> str:
     """Build concise telemetry snippet: duration, turns, optional cost (omitting fake USD on :free/local)."""
     parts = []
@@ -238,13 +238,13 @@ def truncate_error(text: str, max_lines: int = 12) -> str:
     return "\n".join("  " + line for line in lines[-max_lines:]) if lines else "(no error output recorded)"
 
 
-def format_delivery_report(text: str, max_lines: int = None, max_chars: int = None) -> str:
+def format_delivery_report(text: str, max_lines: int | None = None, max_chars: int | None = None) -> str:
     """Clean and return the full Markdown delivery report (no truncation unless explicitly requested)."""
     cleaned = ANSI_ESCAPE.sub("", text or "").strip()
     filtered_lines = [
         line
         for line in cleaned.splitlines()
-        if not (line.startswith("[claude-code:") or line.startswith("auth:") or line.startswith("crouter:"))
+        if not (line.startswith(("[claude-code:", "auth:", "crouter:")))
     ]
     if not filtered_lines:
         return "Subagent completed the task with no text output."

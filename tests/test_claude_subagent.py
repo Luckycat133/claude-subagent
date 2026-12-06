@@ -2,7 +2,6 @@ import ast
 import inspect
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -10,12 +9,13 @@ import sys
 import threading
 import time
 import unittest
+from pathlib import Path
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from support import (  # noqa: E402
+from support import (
     PARENT_ENV_KEYS,
     REPO_ROOT,
     SRC_DIR,
@@ -25,7 +25,8 @@ from support import (  # noqa: E402
     run_cli_subprocess,
     temp_environ,
 )
-from claude_subagent import __version__, cli  # noqa: E402
+
+from claude_subagent import __version__, cli
 
 REPO_ROOT_STR = str(REPO_ROOT)
 SRC_DIR_STR = str(SRC_DIR)
@@ -158,8 +159,7 @@ class TestClaudeSubagent(unittest.TestCase):
             {"type": "cost-state", "modelUsage": {"nvidia/nemotron-3.5-super-vl:free": {"inputTokens": 100}}},
         ]
         with open(jsonl_path, "w", encoding="utf-8") as f:
-            for e in entries:
-                f.write(json.dumps(e) + "\n")
+            f.writelines(json.dumps(e) + "\n" for e in entries)
 
         rec = cli.recover_session_telemetry(ws, sid, claude_projects_dir=fake_projects)
         self.assertTrue(rec.get("exists"))
@@ -338,8 +338,8 @@ class TestClaudeSubagent(unittest.TestCase):
         res = subprocess.run(
             [
                 sys.executable, "-c",
-                f"import sys; sys.path.insert(0, {SRC_DIR_STR!r}); from claude_subagent import cli; "
-                "assert cli.resolve_prompt_input('-') == 'stdin\\nprompt'",
+                (f"import sys; sys.path.insert(0, {SRC_DIR_STR!r}); from claude_subagent import cli; "
+                "assert cli.resolve_prompt_input('-') == 'stdin\\nprompt'"),
             ],
             input="stdin\nprompt", text=True, check=True,
         )

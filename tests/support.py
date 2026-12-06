@@ -1,14 +1,15 @@
 """Shared offline test fixtures and helpers for `claude-subagent` test suites."""
+from __future__ import annotations
 
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -19,7 +20,8 @@ BIN_PATH = str(REPO_ROOT / "bin" / "claude-subagent")
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from claude_subagent import sessions  # noqa: E402
+
+from claude_subagent import sessions
 
 PARENT_ENV_KEYS = (
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -41,7 +43,7 @@ def create_exec_capable_tempdir() -> str:
         with open(probe, "w", encoding="utf-8") as stream:
             stream.write("#!/bin/sh\nexit 0\n")
         os.chmod(probe, 0o700)
-        subprocess.run([probe], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run([probe], check=True, capture_output=True)
         os.unlink(probe)
         return cand
     except OSError:
@@ -59,7 +61,7 @@ def make_fake_exec(directory: str, name: str, body: str = "#!/bin/sh\nexit 0\n")
     return path
 
 
-def init_git_repo(repo_dir: str, initial_files: dict = None):
+def init_git_repo(repo_dir: str, initial_files: dict | None = None):
     os.makedirs(repo_dir, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
@@ -75,13 +77,12 @@ def init_git_repo(repo_dir: str, initial_files: dict = None):
         subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo_dir, check=True)
 
 
-def run_cli_subprocess(args: list, *, env: dict = None, cwd: str = None, input_text: str = None, check: bool = True):
+def run_cli_subprocess(args: list, *, env: dict | None = None, cwd: str | None = None, input_text: str | None = None, check: bool = True):
     return subprocess.run(
         [BIN_PATH, *args],
         cwd=cwd,
         input=input_text,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         env=env,
         check=check,

@@ -1,11 +1,18 @@
 """Persistent route configuration and read-only executable discovery."""
+from __future__ import annotations
+
 import datetime
 import os
 import shutil
 import subprocess
 
 from . import __version__
-from .file_storage import _file_lock, _read_json_dict, _write_json_atomic, resolve_xdg_path
+from .file_storage import (
+    _file_lock,
+    _read_json_dict,
+    _write_json_atomic,
+    resolve_xdg_path,
+)
 
 NATIVE_CLAUDE_MODEL_ALIASES = ("sonnet", "opus", "haiku", "fable")
 
@@ -96,17 +103,17 @@ def _probe_command_stdout(cmd: list, timeout: int = 5):
     try:
         proc = subprocess.run(
             cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            check=False,
+            capture_output=True,
             text=True,
             timeout=timeout,
         )
         return proc.stdout if proc.returncode == 0 else None
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return None
 
 
-def discover_environment(crouter_path: str = None, claude_path: str = None) -> dict:
+def discover_environment(crouter_path: str | None = None, claude_path: str | None = None) -> dict:
     """Read-only inspection of available Claude CLI, crouter providers/models, agents, and config."""
     resolved_claude = find_claude() if claude_path is None else claude_path
     resolved_crouter = find_crouter() if crouter_path is None else crouter_path
@@ -195,9 +202,9 @@ def format_setup_required_message(env_info: dict) -> str:
     """Clear actionable message emitted when first-run setup has not been completed."""
     lines = [
         "### [claude-subagent: SETUP_REQUIRED]",
-        "No persistent subagent configuration found yet. Before running subagents, ask the user which model/route "
+        ("No persistent subagent configuration found yet. Before running subagents, ask the user which model/route "
         "and delegation/usage policy to save as the persistent default (subsequent runs will automatically use it "
-        "unless explicitly overridden).",
+        "unless explicitly overridden)."),
         "",
         format_discovery_report(env_info),
         "",
@@ -222,13 +229,13 @@ def format_setup_required_message(env_info: dict) -> str:
 
 def build_config_payload(
     backend: str,
-    provider: str = None,
-    model: str = None,
+    provider: str | None = None,
+    model: str | None = None,
     delegation_mode: str = "proactive",
-    usage_policy: str = None,
-    scenario_overrides: dict = None,
+    usage_policy: str | None = None,
+    scenario_overrides: dict | None = None,
     permission_mode: str = "bypassPermissions",
-    note: str = None,
+    note: str | None = None,
     strict_mcp: bool = True,
 ) -> dict:
     """Create normalized schemaVersion=1 config dict."""
@@ -264,7 +271,7 @@ def _is_native_claude_model(model: str) -> bool:
     return bool(norm) and (norm in NATIVE_CLAUDE_MODEL_ALIASES or norm.startswith("claude-"))
 
 
-def _infer_backend_for_provider(provider: str = None) -> str:
+def _infer_backend_for_provider(provider: str | None = None) -> str:
     if provider == "claude":
         return "native"
     return "crouter" if find_crouter() else "native"
@@ -272,9 +279,9 @@ def _infer_backend_for_provider(provider: str = None) -> str:
 
 def resolve_effective_route(
     config: dict,
-    cli_provider: str = None,
-    cli_model: str = None,
-    agent: str = None,
+    cli_provider: str | None = None,
+    cli_model: str | None = None,
+    agent: str | None = None,
     allow_unconfigured: bool = False,
 ) -> tuple:
     """
