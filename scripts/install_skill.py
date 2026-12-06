@@ -1,10 +1,10 @@
 """Install a checkout's Skill without deleting its source or previous working copy."""
 
 import os
-from pathlib import Path
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 
 try:
     import fcntl
