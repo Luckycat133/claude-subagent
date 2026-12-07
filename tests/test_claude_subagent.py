@@ -1,57 +1,136 @@
+import ast
+import inspect
 import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 import unittest
+from pathlib import Path
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC_DIR = os.path.join(REPO_ROOT, "src")
-if SRC_DIR not in sys.path:
-    sys.path.insert(0, SRC_DIR)
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
-from claude_subagent import __version__  # noqa: E402
-from claude_subagent import cli  # noqa: E402
+from support import (
+    PARENT_ENV_KEYS,
+    REPO_ROOT,
+    SRC_DIR,
+    create_exec_capable_tempdir,
+    init_git_repo,
+    make_fake_exec,
+    run_cli_subprocess,
+    temp_environ,
+)
+
+from claude_subagent import __version__, cli
+
+REPO_ROOT_STR = str(REPO_ROOT)
+SRC_DIR_STR = str(SRC_DIR)
 
 
 class TestClaudeSubagent(unittest.TestCase):
     def setUp(self):
-        self.tmp_dir = tempfile.mkdtemp(prefix="claude_subagent_test_")
+        self.tmp_dir = create_exec_capable_tempdir()
         self.orig_state_dir = os.environ.get("CLAUDE_SUBAGENT_STATE_DIR")
         self.orig_config_path = os.environ.get("CLAUDE_SUBAGENT_CONFIG")
+        self.orig_parent_env = {k: os.environ.pop(k, None) for k in PARENT_ENV_KEYS}
         os.environ["CLAUDE_SUBAGENT_STATE_DIR"] = os.path.join(self.tmp_dir, "state")
         os.environ["CLAUDE_SUBAGENT_CONFIG"] = os.path.join(self.tmp_dir, "config", "config.json")
 
     def tearDown(self):
-        if self.orig_state_dir is None:
-            os.environ.pop("CLAUDE_SUBAGENT_STATE_DIR", None)
-        else:
-            os.environ["CLAUDE_SUBAGENT_STATE_DIR"] = self.orig_state_dir
-        if self.orig_config_path is None:
-            os.environ.pop("CLAUDE_SUBAGENT_CONFIG", None)
-        else:
-            os.environ["CLAUDE_SUBAGENT_CONFIG"] = self.orig_config_path
+        for key, prev in (
+            ("CLAUDE_SUBAGENT_STATE_DIR", self.orig_state_dir),
+            ("CLAUDE_SUBAGENT_CONFIG", self.orig_config_path),
+            *self.orig_parent_env.items(),
+        ):
+            if prev is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def _make_fake_exec(self, name: str, body: str = "#!/bin/sh\nexit 0\n") -> str:
-        path = os.path.join(self.tmp_dir, name)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(body)
-        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-        return path
+        return make_fake_exec(self.tmp_dir, name, body)
+
+    def _clean_cli_env(self, **extra) -> dict:
+        env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV_KEYS}
+        env["CLAUDE_SUBAGENT_NO_CROUTER"] = "1"
+        env["CLAUDE_SUBAGENT_CONFIG"] = os.environ["CLAUDE_SUBAGENT_CONFIG"]
+        env["CLAUDE_SUBAGENT_STATE_DIR"] = os.environ["CLAUDE_SUBAGENT_STATE_DIR"]
+        env.update(extra)
+        return env
 
     def test_version_matches_semver(self):
-        self.assertEqual(__version__, "0.1.4")
-        pyproject = os.path.join(os.path.dirname(os.path.dirname(__file__)), "pyproject.toml")
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        major, minor, patch_num = (int(part) for part in __version__.split("."))
+        self.assertEqual(major, 0, "Governance rule: package version must stay strictly < 1.0.0")
+        self.assertGreaterEqual((minor, patch_num), (1, 0))
+        pyproject = os.path.join(REPO_ROOT_STR, "pyproject.toml")
         with open(pyproject, encoding="utf-8") as f:
             self.assertIn(f'version = "{__version__}"', f.read())
 
+    def test_python39_syntax_and_runtime_default_contracts(self):
+        # Verify default runtime invariants: no 300s timeout cap, no report char/line cap
+        exec_sig = inspect.signature(cli.execute_subagent)
+        self.assertIsNone(exec_sig.parameters["timeout"].default)
+        self.assertIsNone(exec_sig.parameters["max_output_chars"].default)
+        rep_sig = inspect.signature(cli.format_delivery_report)
+        self.assertIsNone(rep_sig.parameters["max_lines"].default)
+        self.assertIsNone(rep_sig.parameters["max_chars"].default)
+
+        # Verify all Python files avoid 3.10+ match/case, PEP 604 `X | Y` annotations, and 3.11+ datetime.UTC
+        py_roots = [
+            Path(REPO_ROOT_STR) / "src",
+            Path(REPO_ROOT_STR) / "scripts",
+            Path(REPO_ROOT_STR) / "tests",
+            Path(REPO_ROOT_STR) / "bin" / "claude-subagent",
+        ]
+        py_files = []
+        for root in py_roots:
+            if root.is_file():
+                py_files.append(root)
+            else:
+                py_files.extend(sorted(root.rglob("*.py")))
+        self.assertGreaterEqual(len(py_files), 12)
+
+        match_cls = getattr(ast, "Match", ())
+        for py_file in py_files:
+            source = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(py_file))
+            has_future_annotations = any(
+                isinstance(node, ast.ImportFrom)
+                and node.module == "__future__"
+                and any(alias.name == "annotations" for alias in node.names)
+                for node in tree.body
+            )
+            for node in ast.walk(tree):
+                if match_cls and isinstance(node, match_cls):
+                    self.fail(f"Python 3.10+ match/case found in {py_file}")
+                if isinstance(node, ast.Attribute) and node.attr == "UTC":
+                    self.fail(f"Python 3.11+ datetime.UTC found in {py_file}; use timezone.utc")
+                if not has_future_annotations and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    annotations = [node.returns] + [
+                        arg.annotation
+                        for arg in (
+                            list(node.args.posonlyargs)
+                            + list(node.args.args)
+                            + list(node.args.kwonlyargs)
+                            + ([node.args.vararg] if node.args.vararg else [])
+                            + ([node.args.kwarg] if node.args.kwarg else [])
+                        )
+                    ]
+                    for ann in annotations:
+                        if ann is not None and any(
+                            isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)
+                            for sub in ast.walk(ann)
+                        ):
+                            self.fail(f"PEP 604 `X | Y` annotation without __future__ in {py_file}")
+
     def test_preassigned_session_id_and_transcript_recovery(self):
-        # New session passes --session-id; resumed session uses --resume instead
         cmd_new = cli.build_command(
             prompt="hi", backend="native", session_id="11111111-2222-3333-4444-555555555555",
             crouter_path="", claude_path="claude",
@@ -67,12 +146,10 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertIn("--resume", cmd_res)
         self.assertNotIn("--session-id", cmd_res)
 
-        # Simulate a Claude Code native JSONL written before a timeout/SIGKILL
         fake_projects = os.path.join(self.tmp_dir, "claude_projects")
         ws = os.path.join(self.tmp_dir, "demo_repo")
         os.makedirs(ws)
-        enc = cli._encode_claude_project_dir(ws)
-        proj_dir = os.path.join(fake_projects, enc)
+        proj_dir = os.path.join(fake_projects, cli._encode_claude_project_dir(ws))
         os.makedirs(proj_dir)
         sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         jsonl_path = os.path.join(proj_dir, f"{sid}.jsonl")
@@ -82,8 +159,7 @@ class TestClaudeSubagent(unittest.TestCase):
             {"type": "cost-state", "modelUsage": {"nvidia/nemotron-3.5-super-vl:free": {"inputTokens": 100}}},
         ]
         with open(jsonl_path, "w", encoding="utf-8") as f:
-            for e in entries:
-                f.write(json.dumps(e) + "\n")
+            f.writelines(json.dumps(e) + "\n" for e in entries)
 
         rec = cli.recover_session_telemetry(ws, sid, claude_projects_dir=fake_projects)
         self.assertTrue(rec.get("exists"))
@@ -93,13 +169,11 @@ class TestClaudeSubagent(unittest.TestCase):
 
     def test_delivery_report_uncut_by_default_and_optional_cap(self):
         long_text = "\n".join(f"Line {i}: details about change {i}" for i in range(400))
-        # Default: full uncut output, no truncation
         uncut = cli.format_delivery_report(long_text)
         self.assertIn("Line 0: details about change 0", uncut)
         self.assertIn("Line 399: details about change 399", uncut)
         self.assertNotIn("capped", uncut)
 
-        # Explicit --max-output-chars still works as opt-in
         capped = cli.format_delivery_report(long_text, max_chars=500)
         self.assertIn("Delivery report capped", capped)
         self.assertNotIn("Line 399", capped)
@@ -113,26 +187,20 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertEqual(out2, "ok0")
 
     def test_first_run_setup_gate_and_persistent_config(self):
-        # Unconfigured run without explicit provider/model MUST return SETUP_REQUIRED (exit code 2)
         rc, out = cli.execute_subagent(prompt="hello", cwd=self.tmp_dir, dry_run=True)
         self.assertEqual(rc, cli.EXIT_SETUP_REQUIRED)
         self.assertIn("SETUP_REQUIRED", out)
 
-        # Persist setup with crouter + unified default + usagePolicy + video-watcher scenario
         fake_crouter = self._make_fake_exec("crouter")
-        orig_crouter_env = os.environ.get("CLAUDE_SUBAGENT_CROUTER")
-        os.environ["CLAUDE_SUBAGENT_CROUTER"] = fake_crouter
-        try:
-            rc_setup = cli.handle_setup(
-                [
-                    "--backend", "crouter",
-                    "--provider", "openrouter",
-                    "--model", "nvidia/nemotron-3.5-super-vl:free",
-                    "--delegation-mode", "proactive",
-                    "--usage-policy", "Unified default; remind user before special cases.",
-                    "--scenario", "video-watcher=openrouter:nvidia/nemotron-3.5-super-vl:free",
-                ]
-            )
+        with temp_environ(CLAUDE_SUBAGENT_CROUTER=fake_crouter):
+            rc_setup = cli.handle_setup([
+                "--backend", "crouter",
+                "--provider", "openrouter",
+                "--model", "nvidia/nemotron-3.5-super-vl:free",
+                "--delegation-mode", "proactive",
+                "--usage-policy", "Unified default; remind user before special cases.",
+                "--scenario", "video-watcher=openrouter:nvidia/nemotron-3.5-super-vl:free",
+            ])
             self.assertEqual(rc_setup, 0)
 
             cfg = cli.load_config()
@@ -145,7 +213,6 @@ class TestClaudeSubagent(unittest.TestCase):
             )
             self.assertIn("video-watcher", cfg["policies"]["scenarioOverrides"])
 
-            # Normal run uses persisted default automatically (never local ollama)
             rc_def, out_def = cli.execute_subagent(prompt="hello", cwd=self.tmp_dir, dry_run=True)
             self.assertEqual(rc_def, 0)
             info_def = json.loads(out_def)
@@ -155,22 +222,14 @@ class TestClaudeSubagent(unittest.TestCase):
                 [fake_crouter, "openrouter", "--once", "--model", "nvidia/nemotron-3.5-super-vl:free", "--"],
             )
 
-            # Scenario run (--agent video-watcher) uses scenario override
             rc_sc, out_sc = cli.execute_subagent(
                 prompt="watch clip", cwd=self.tmp_dir, agent="video-watcher", dry_run=True
             )
             self.assertEqual(rc_sc, 0)
-            info_sc = json.loads(out_sc)
-            self.assertEqual(info_sc["routeSource"], "config-scenario(video-watcher)")
+            self.assertEqual(json.loads(out_sc)["routeSource"], "config-scenario(video-watcher)")
 
-            # Reset removes config cleanly
             self.assertTrue(cli.reset_config())
             self.assertIsNone(cli.load_config())
-        finally:
-            if orig_crouter_env is None:
-                os.environ.pop("CLAUDE_SUBAGENT_CROUTER", None)
-            else:
-                os.environ["CLAUDE_SUBAGENT_CROUTER"] = orig_crouter_env
 
     def test_crouter_list_parser(self):
         sample = (
@@ -186,11 +245,8 @@ class TestClaudeSubagent(unittest.TestCase):
 
     def test_build_command_native_without_crouter(self):
         cmd = cli.build_command(
-            prompt="hello",
-            backend="native",
-            model="sonnet",
-            crouter_path="",
-            claude_path="/usr/local/bin/claude",
+            prompt="hello", backend="native", model="sonnet",
+            crouter_path="", claude_path="/usr/local/bin/claude",
         )
         self.assertEqual(cmd[0], "/usr/local/bin/claude")
         self.assertIn("--model", cmd)
@@ -199,11 +255,19 @@ class TestClaudeSubagent(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             cli.build_command(
-                prompt="hello",
-                provider="openrouter",
-                crouter_path="",
-                claude_path="/usr/local/bin/claude",
+                prompt="hello", provider="openrouter",
+                crouter_path="", claude_path="/usr/local/bin/claude",
             )
+
+    def test_directory_named_crouter_is_ignored_safely(self):
+        fake_dir = os.path.join(self.tmp_dir, "crouter")
+        os.makedirs(fake_dir, mode=0o755)
+        with temp_environ(CLAUDE_SUBAGENT_CROUTER=fake_dir, CLAUDE_SUBAGENT_NO_CROUTER=None):
+            self.assertEqual(cli.find_crouter(), "")
+            env_info = cli.discover_environment(crouter_path=fake_dir, claude_path="nonexistent-claude-bin")
+            self.assertFalse(env_info["crouter"]["installed"])
+            cmd = cli.build_command(prompt="hello", crouter_path=fake_dir, claude_path="/usr/local/bin/claude")
+            self.assertEqual(cmd[0], "/usr/local/bin/claude")
 
     def test_build_command_with_crouter(self):
         fake_crouter = self._make_fake_exec("crouter")
@@ -219,7 +283,7 @@ class TestClaudeSubagent(unittest.TestCase):
 
         cmd_claude = cli.build_command(
             prompt="hello", backend="native", provider="claude", model="sonnet",
-            crouter_path=fake_crouter, claude_path="/usr/local/bin/claude"
+            crouter_path=fake_crouter, claude_path="/usr/local/bin/claude",
         )
         self.assertEqual(cmd_claude[0], "/usr/local/bin/claude")
         self.assertIn("--model", cmd_claude)
@@ -244,25 +308,14 @@ class TestClaudeSubagent(unittest.TestCase):
             crouter_path="",
             claude_path="claude",
         )
-        self.assertIn("--agent", cmd)
-        self.assertIn("workflow-reviewer", cmd)
-        self.assertIn("--effort", cmd)
-        self.assertIn("high", cmd)
-        self.assertIn("-n", cmd)
-        self.assertIn("Review Auth", cmd)
-        self.assertIn("--strict-mcp-config", cmd)
+        for expected in (
+            "--agent", "workflow-reviewer", "--effort", "high", "-n", "Review Auth",
+            "--strict-mcp-config", "--tools", "Bash,Edit,Read,Write,Grep,Glob",
+            "--disallowedTools", "WebFetch", "--add-dir", "--append-system-prompt",
+            "acceptEdits", "--worktree", "feat-auth", "--max-budget-usd", "0.50",
+        ):
+            self.assertIn(expected, cmd)
         self.assertNotIn("--bare", cmd)
-        self.assertIn("--tools", cmd)
-        self.assertIn("Bash,Edit,Read,Write,Grep,Glob", cmd)
-        self.assertIn("--disallowedTools", cmd)
-        self.assertIn("WebFetch", cmd)
-        self.assertIn("--add-dir", cmd)
-        self.assertIn("--append-system-prompt", cmd)
-        self.assertIn("acceptEdits", cmd)
-        self.assertIn("--worktree", cmd)
-        self.assertIn("feat-auth", cmd)
-        self.assertIn("--max-budget-usd", cmd)
-        self.assertIn("0.50", cmd)
 
     def test_prompt_resolution_long_file_and_stdin(self):
         long_prompt = "a" * 3000
@@ -272,17 +325,23 @@ class TestClaudeSubagent(unittest.TestCase):
         with open(pfile, "w", encoding="utf-8") as f:
             f.write("from file\nline 2")
         self.assertEqual(cli.resolve_prompt_input(pfile), "from file\nline 2")
+        with open(pfile, "w", encoding="utf-8") as f:
+            f.write("  {}\n")
+        self.assertEqual(cli.resolve_prompt_input(pfile), "  {}\n")
+        self.assertEqual(cli.resolve_json_schema_input(pfile), "{}")
+        self.assertEqual(cli.resolve_json_schema_input("  {}  "), "  {}  ")
+        with open(pfile, "w", encoding="utf-8"):
+            pass
+        self.assertEqual(cli.resolve_prompt_input(pfile), "")
+        self.assertEqual(cli.resolve_json_schema_input(pfile), "")
 
         res = subprocess.run(
             [
-                sys.executable,
-                "-c",
-                f"import sys; sys.path.insert(0, {SRC_DIR!r}); from claude_subagent import cli; "
-                "assert cli.resolve_prompt_input('-') == 'stdin\\nprompt'",
+                sys.executable, "-c",
+                (f"import sys; sys.path.insert(0, {SRC_DIR_STR!r}); from claude_subagent import cli; "
+                "assert cli.resolve_prompt_input('-') == 'stdin\\nprompt'"),
             ],
-            input="stdin\nprompt",
-            text=True,
-            check=True,
+            input="stdin\nprompt", text=True, check=True,
         )
         self.assertEqual(res.returncode, 0)
 
@@ -291,15 +350,12 @@ class TestClaudeSubagent(unittest.TestCase):
         os.makedirs(ws)
 
         worker_code = (
-            f"import sys; sys.path.insert(0, {SRC_DIR!r}); from claude_subagent import cli; "
+            f"import sys; sys.path.insert(0, {SRC_DIR_STR!r}); from claude_subagent import cli; "
             "idx = int(sys.argv[2]); "
             "cli.record_session(sys.argv[1], f'uuid-worker-{idx:02d}-000000000000', "
             "f'Task {idx}', 'claude-sonnet', custom_title=f'Worker {idx}')"
         )
-        procs = [
-            subprocess.Popen([sys.executable, "-c", worker_code, ws, str(i)])
-            for i in range(8)
-        ]
+        procs = [subprocess.Popen([sys.executable, "-c", worker_code, ws, str(i)]) for i in range(8)]
         rcs = [p.wait(timeout=15) for p in procs]
         self.assertTrue(all(rc == 0 for rc in rcs), rcs)
 
@@ -316,21 +372,12 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertFalse(cli.delete_session(ws, "#999"))
         self.assertEqual(len(cli.load_registry(ws)["sessions"]), 7)
 
-        cleared = cli.clear_sessions(ws)
-        self.assertEqual(cleared, 7)
+        self.assertEqual(cli.clear_sessions(ws), 7)
         self.assertEqual(cli.load_registry(ws)["sessions"], [])
 
     def test_git_worktree_and_dirty_tree_delta(self):
         repo = os.path.join(self.tmp_dir, "repo")
-        os.makedirs(repo)
-        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
-        subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
-
-        with open(os.path.join(repo, "a.txt"), "w", encoding="utf-8") as f:
-            f.write("v1\n")
-        subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        init_git_repo(repo, {"a.txt": "v1\n"})
 
         with open(os.path.join(repo, "a.txt"), "w", encoding="utf-8") as f:
             f.write("v2 dirty\n")
@@ -338,8 +385,7 @@ class TestClaudeSubagent(unittest.TestCase):
         base_head = cli.get_git_head(repo)
 
         s_empty, f_empty = cli.get_git_changes(repo, base_head=base_head, pre_snapshot=pre_snap)
-        self.assertEqual(s_empty, "")
-        self.assertEqual(f_empty, [])
+        self.assertEqual((s_empty, f_empty), ("", []))
 
         with open(os.path.join(repo, "new.txt"), "w", encoding="utf-8") as f:
             f.write("added\n")
@@ -369,15 +415,11 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertIn(("??", "b.txt"), wt_files)
 
     def test_tmux_stripping_and_timeout_kills_process_group(self):
-        os.environ["TMUX"] = "/tmp/fake,1,0"
-        try:
+        with temp_environ(TMUX="/tmp/fake,1,0"):
             rc, out, _ = cli.run_subprocess_safely(
                 ["sh", "-c", 'printf "TMUX=%s" "${TMUX:-}"'], cwd=self.tmp_dir, timeout=5
             )
-            self.assertEqual(rc, 0)
-            self.assertEqual(out, "TMUX=")
-        finally:
-            os.environ.pop("TMUX", None)
+            self.assertEqual((rc, out), (0, "TMUX="))
 
         marker = os.path.join(self.tmp_dir, "child.pid")
         rc, _, err = cli.run_subprocess_safely(
@@ -390,8 +432,7 @@ class TestClaudeSubagent(unittest.TestCase):
         time.sleep(0.2)
         with open(marker, encoding="utf-8") as f:
             child_pid = int(f.read().strip())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        self.assertFalse(cli._is_pid_alive(child_pid))
 
     def test_metrics_formatting_and_dry_run_cli(self):
         self.assertEqual(
@@ -412,35 +453,20 @@ class TestClaudeSubagent(unittest.TestCase):
             "4.0s · 2 turns · est. $0.0250",
         )
 
-        env = os.environ.copy()
-        env["CLAUDE_SUBAGENT_NO_CROUTER"] = "1"
-        proc = subprocess.run(
-            [
-                os.path.join(REPO_ROOT, "bin", "claude-subagent"),
-                "--allow-unconfigured", "--dry-run", "--title", "Dry", "-p", "hi",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            check=True,
+        proc = run_cli_subprocess(
+            ["--allow-unconfigured", "--dry-run", "--title", "Dry", "-p", "hi"],
+            env=self._clean_cli_env(),
         )
         payload = json.loads(proc.stdout)
         self.assertIn("-n", payload["command"])
         self.assertIn("Dry", payload["command"])
 
-        vproc = subprocess.run(
-            [os.path.join(REPO_ROOT, "bin", "claude-subagent"), "--version"],
-            stdout=subprocess.PIPE,
-            text=True,
-            check=True,
-        )
+        vproc = run_cli_subprocess(["--version"], env=self._clean_cli_env())
         self.assertIn(__version__, vproc.stdout)
 
     def test_skill_frontmatter_and_relative_links(self):
-        skill_dir = os.path.join(REPO_ROOT, "skills", "claude-subagent")
-        skill_md = os.path.join(skill_dir, "SKILL.md")
-        with open(skill_md, encoding="utf-8") as f:
+        skill_dir = os.path.join(REPO_ROOT_STR, "skills", "claude-subagent")
+        with open(os.path.join(skill_dir, "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
         self.assertTrue(text.startswith("---\n"))
         self.assertIn("name: claude-subagent", text[:400])
@@ -454,9 +480,390 @@ class TestClaudeSubagent(unittest.TestCase):
                     f"Broken relative link in SKILL.md: {target}",
                 )
                 found_refs.add(target)
-        self.assertIn("references/team-topologies.md", found_refs)
-        self.assertIn("references/exception-handling.md", found_refs)
-        self.assertIn("references/recipes-and-flags.md", found_refs)
+        self.assertTrue(
+            {"references/team-topologies.md", "references/exception-handling.md", "references/recipes-and-flags.md"}
+            <= found_refs
+        )
+
+    def test_stream_json_parsing_live_progress_and_json_envelope(self):
+        ndjson = "\n".join([
+            json.dumps({"type": "system", "subtype": "init", "session_id": "sid-1", "model": "m1"}),
+            json.dumps({"type": "assistant", "message": {"model": "m1", "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}]}}),
+            json.dumps({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1200, "num_turns": 2, "session_id": "sid-1", "result": "All good"}),
+        ])
+        parsed = cli.clean_output(ndjson)
+        self.assertEqual(parsed["result"], "All good")
+        self.assertEqual(parsed["session_id"], "sid-1")
+
+        fake_claude = self._make_fake_exec(
+            "claude",
+            "#!/bin/sh\n"
+            "printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"11111111-1111-1111-1111-111111111111\",\"model\":\"demo:free\"}\\n'\n"
+            "printf '{\"type\":\"assistant\",\"message\":{\"model\":\"demo:free\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"pytest -q\"}}]}}\\n'\n"
+            "printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":850,\"num_turns\":2,\"session_id\":\"11111111-1111-1111-1111-111111111111\",\"result\":\"Done cleanly\"}\\n'\n",
+        )
+        with temp_environ(CLAUDE_SUBAGENT_CLAUDE=fake_claude, CLAUDE_SUBAGENT_NO_CROUTER="1"):
+            rc, out = cli.execute_subagent(
+                prompt="Run check",
+                cwd=self.tmp_dir,
+                allow_unconfigured=True,
+                json_output=True,
+                quiet=True,
+                title="Stream Test",
+            )
+            self.assertEqual(rc, 0)
+            env_data = json.loads(out)
+            self.assertTrue(env_data["ok"])
+            self.assertEqual(env_data["status"], "success")
+            self.assertEqual(env_data["session"]["id"], 1)
+            self.assertEqual(env_data["session"]["uuid"], "11111111-1111-1111-1111-111111111111")
+            self.assertEqual(env_data["route"]["strictMcp"], True)
+            self.assertEqual(env_data["route"]["chrome"], False)
+            self.assertEqual(env_data["metrics"]["turns"], 2)
+            self.assertEqual(env_data["report"], "Done cleanly")
+            self.assertIn("Tool `Bash`: pytest -q", env_data["lastActivity"])
+
+    def test_running_session_stale_pid_and_realpath_canonicalization(self):
+        real_ws = os.path.realpath(os.path.join(self.tmp_dir, "real_ws"))
+        os.makedirs(real_ws)
+        sym_ws = os.path.join(self.tmp_dir, "sym_ws")
+        os.symlink(real_ws, sym_ws)
+
+        num_id, _ = cli.register_running_session(
+            real_ws, "uuid-stale-000000000001", "Long task", "m1", pid=999999
+        )
+        self.assertEqual(num_id, 1)
+        sessions = cli.get_sessions_data(sym_ws)
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["effective_status"], "interrupted")
+        self.assertTrue(sessions[0]["stale_pid"])
+        self.assertIn("interrupted (stale pid)", cli.get_sessions_text(sym_ws))
+
+        cli.finalize_session(
+            sym_ws, "uuid-stale-000000000001", "Long task", "m1", status="completed", existing_id=1
+        )
+        sessions2 = cli.get_sessions_data(real_ws)
+        self.assertEqual(sessions2[0]["effective_status"], "completed")
+        self.assertIsNone(sessions2[0]["pid"])
+        self.assertEqual(sessions2[0]["turns"], 1)
+
+    def test_model_only_override_and_partial_setup_merge(self):
+        fake_crouter = self._make_fake_exec("crouter")
+        with temp_environ(CLAUDE_SUBAGENT_CROUTER=fake_crouter):
+            self.assertEqual(
+                cli.handle_setup([
+                    "--backend", "crouter",
+                    "--provider", "openrouter",
+                    "--model", "default-free",
+                    "--usage-policy", "Keep free",
+                ]),
+                0,
+            )
+            self.assertEqual(cli.handle_setup(["--delegation-mode", "ask-first"]), 0)
+            cfg = cli.load_config()
+            self.assertEqual(cfg["defaultRoute"]["provider"], "openrouter")
+            self.assertEqual(cfg["defaultRoute"]["model"], "default-free")
+            self.assertEqual(cfg["policies"]["delegationMode"], "ask-first")
+            self.assertEqual(cfg["policies"]["usagePolicy"], "Keep free")
+            self.assertTrue(cfg["policies"]["strictMcp"])
+
+            rc, out = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, model="alt-model", dry_run=True)
+            self.assertEqual(rc, 0)
+            info = json.loads(out)
+            self.assertEqual(info["provider"], "openrouter")
+            self.assertEqual(info["model"], "alt-model")
+            self.assertEqual(info["command"][:6], [fake_crouter, "openrouter", "--once", "--model", "alt-model", "--"])
+            self.assertTrue(info["strictMcp"])
+            self.assertIn("--strict-mcp-config", info["command"])
+            self.assertIn("--no-chrome", info["command"])
+
+            rc2, out2 = cli.execute_subagent(
+                prompt="hi", cwd=self.tmp_dir, with_mcp=True, chrome=True, dry_run=True
+            )
+            self.assertEqual(rc2, 0)
+            info2 = json.loads(out2)
+            self.assertFalse(info2["strictMcp"])
+            self.assertNotIn("--strict-mcp-config", info2["command"])
+            self.assertIn("--chrome", info2["command"])
+            self.assertNotIn("--no-chrome", info2["command"])
+
+    def test_composable_subcommands_fork_schema_and_passthrough(self):
+        schema_file = os.path.join(self.tmp_dir, "schema.json")
+        with open(schema_file, "w", encoding="utf-8") as f:
+            json.dump({"type": "object", "properties": {"ok": {"type": "boolean"}}}, f)
+
+        env = self._clean_cli_env()
+        doc_proc = run_cli_subprocess(["doctor", "--cwd", self.tmp_dir, "--json"], env=env)
+        doc_data = json.loads(doc_proc.stdout)
+        self.assertEqual(doc_data["version"], __version__)
+        self.assertFalse(doc_data["configured"])
+        self.assertEqual(doc_data["sessionsSummary"]["total"], 0)
+
+        cli.record_session(self.tmp_dir, "22222222-2222-2222-2222-222222222222", "First", "m1")
+        list_proc = run_cli_subprocess(["list", "--cwd", self.tmp_dir, "--json"], env=env)
+        self.assertEqual(len(json.loads(list_proc.stdout)["sessions"]), 1)
+
+        show_proc = run_cli_subprocess(["sessions", "show", "1", "--cwd", self.tmp_dir, "--json"], env=env)
+        self.assertEqual(json.loads(show_proc.stdout)["session"]["session_id"], "22222222-2222-2222-2222-222222222222")
+
+        dry_proc = run_cli_subprocess(
+            [
+                "run", "--allow-unconfigured", "--cwd", self.tmp_dir,
+                "-r", "1", "--fork",
+                "--fallback-model", "sonnet",
+                "--json-schema", schema_file,
+                "--mcp-config", "extra.json",
+                "--dry-run", "-p", "branch it",
+                "--", "--disable-slash-commands",
+            ],
+            env=env,
+        )
+        dry_data = json.loads(dry_proc.stdout)
+        cmd = dry_data["command"]
+        self.assertTrue(dry_data["forkSession"])
+        for flag in ("--fork-session", "--fallback-model", "sonnet", "--json-schema", "--mcp-config", "extra.json", "--strict-mcp-config"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[-1], "--disable-slash-commands")
+
+    def test_worktree_resume_preserves_and_inspects_worktree(self):
+        repo = os.path.join(self.tmp_dir, "wt_repo")
+        init_git_repo(repo, {"f.txt": "v1\n"})
+
+        wt_dir = os.path.join(repo, ".claude", "worktrees", "wt-keep")
+        os.makedirs(os.path.dirname(wt_dir), exist_ok=True)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-wt-keep", wt_dir], cwd=repo, check=True)
+        with open(os.path.join(wt_dir, "wt_only.txt"), "w", encoding="utf-8") as f:
+            f.write("hello\n")
+
+        cli.record_session(
+            repo, "33333333-3333-3333-3333-333333333333", "WT task", "demo:free", worktree_path=wt_dir
+        )
+
+        fake_claude = self._make_fake_exec(
+            "claude",
+            "#!/bin/sh\n"
+            f"printf 'updated\\n' >> {wt_dir}/wt_only.txt\n"
+            "printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":200,\"num_turns\":1,\"session_id\":\"33333333-3333-3333-3333-333333333333\",\"result\":\"Resumed ok\"}\\n'\n",
+        )
+        with temp_environ(CLAUDE_SUBAGENT_CLAUDE=fake_claude, CLAUDE_SUBAGENT_NO_CROUTER="1"):
+            rc, out = cli.execute_subagent(
+                prompt="follow up", cwd=repo, resume="1", allow_unconfigured=True, json_output=True, quiet=True
+            )
+            self.assertEqual(rc, 0)
+            res = json.loads(out)
+            self.assertEqual(os.path.realpath(res["session"]["worktreePath"]), os.path.realpath(wt_dir))
+            self.assertEqual(res["session"]["worktreeBranch"], "worktree-wt-keep")
+            self.assertTrue(any(f["path"] == "wt_only.txt" for f in res["git"]["files"]))
+            entry = cli.resolve_session_entry(repo, "1")
+            self.assertEqual(os.path.realpath(entry["worktree_path"]), os.path.realpath(wt_dir))
+
+    def test_timeout_recovers_transcript_across_worktree_and_symlink_workspace(self):
+        real_repo = os.path.join(self.tmp_dir, "real_wt_repo")
+        init_git_repo(real_repo, {"f.txt": "v1\n"})
+        sym_repo = os.path.join(self.tmp_dir, "sym_wt_repo")
+        os.symlink(real_repo, sym_repo)
+
+        wt_dir = os.path.join(real_repo, ".claude", "worktrees", "wt-timeout")
+        os.makedirs(os.path.dirname(wt_dir), exist_ok=True)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-wt-timeout", wt_dir], cwd=real_repo, check=True)
+
+        sid = "44444444-4444-4444-4444-444444444444"
+        cli.record_session(real_repo, sid, "Timeout WT", "demo:free", worktree_path=wt_dir)
+
+        fake_home = os.path.join(self.tmp_dir, "fake_home")
+        wt_proj_dir = os.path.join(fake_home, ".claude", "projects", cli._encode_claude_project_dir(os.path.realpath(wt_dir)))
+        os.makedirs(wt_proj_dir, exist_ok=True)
+        with open(os.path.join(wt_proj_dir, f"{sid}.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "type": "assistant",
+                "message": {"model": "recovered-wt:free", "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "f.txt"}}]},
+            }) + "\n")
+
+        fake_claude = self._make_fake_exec("claude", "#!/bin/sh\nsleep 10\n")
+        with temp_environ(HOME=fake_home, CLAUDE_SUBAGENT_CLAUDE=fake_claude, CLAUDE_SUBAGENT_NO_CROUTER="1"):
+            rc, out = cli.execute_subagent(
+                prompt="slow work", cwd=sym_repo, resume="1", timeout=1,
+                allow_unconfigured=True, json_output=True, quiet=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(out)
+        self.assertEqual(data["status"], "interrupted")
+        self.assertEqual(data["route"]["model"], "recovered-wt:free")
+        self.assertEqual(data["metrics"]["turns"], 1)
+        self.assertIn("Tool `Read`: f.txt", data["lastActivity"])
+        self.assertEqual(os.path.realpath(data["session"]["worktreePath"]), os.path.realpath(wt_dir))
+
+    def test_target_workspace_binding_and_cross_workspace_ps(self):
+        repo_a = os.path.join(self.tmp_dir, "repo_a")
+        repo_b = os.path.join(self.tmp_dir, "repo_b")
+        os.makedirs(repo_a)
+        os.makedirs(repo_b)
+
+        with temp_environ(ANTIGRAVITY_CONVERSATION_ID="conv-1"):
+            id_a, _ = cli.record_session(repo_a, "aaaa-0000-0000-0000-000000000001", "Task A", "m1")
+            self.assertEqual(id_a, 1)
+
+        with temp_environ(CODEX_THREAD_ID="codex-1"):
+            self.assertEqual(len(cli.get_sessions_data(repo_a)), 1)
+            id_b, _ = cli.record_session(repo_b, "bbbb-0000-0000-0000-000000000002", "Task B", "m1")
+            self.assertEqual(id_b, 1)
+
+        all_sess = cli.list_all_sessions()
+        cwds = {os.path.realpath(s["cwd"]) for s in all_sess}
+        self.assertEqual(cwds, {os.path.realpath(repo_a), os.path.realpath(repo_b)})
+
+        env = self._clean_cli_env()
+        p_all = run_cli_subprocess(["ps", "--all", "--json"], cwd=self.tmp_dir, env=env)
+        self.assertEqual(len(json.loads(p_all.stdout)["sessions"]), 2)
+
+        p_b = run_cli_subprocess(["ps", "-C", repo_b, "--json"], cwd=self.tmp_dir, env=env)
+        d_b = json.loads(p_b.stdout)
+        self.assertEqual(len(d_b["sessions"]), 1)
+        self.assertEqual(d_b["sessions"][0]["session_id"], "bbbb-0000-0000-0000-000000000002")
+
+    def test_free_model_selection_with_preserved_default(self):
+        fake_crouter = self._make_fake_exec(
+            "crouter",
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"list\" ]; then\n"
+            "  printf 'PROVIDER STATUS AUTH DEFAULT_MODEL ENDPOINT\\n'\n"
+            "  printf 'ollama local none qwen3.8:27b-dflash http://127.0.0.1:11435\\n'\n"
+            "  printf 'openrouter ready env nvidia/nemotron-3.5-super-vl:free https://openrouter.ai/api\\n'\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        fake_claude = self._make_fake_exec(
+            "claude", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.316'; fi\nexit 0\n"
+        )
+        with temp_environ(CLAUDE_SUBAGENT_CROUTER=fake_crouter, CLAUDE_SUBAGENT_CLAUDE=fake_claude):
+            self.assertEqual(
+                cli.handle_setup([
+                    "--backend", "crouter",
+                    "--provider", "openrouter",
+                    "--model", "nvidia/nemotron-3.5-super-vl:free",
+                ]),
+                0,
+            )
+
+            rc0, out0 = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, dry_run=True)
+            self.assertEqual(rc0, 0)
+            d0 = json.loads(out0)
+            self.assertEqual(d0["provider"], "openrouter")
+            self.assertEqual(d0["model"], "nvidia/nemotron-3.5-super-vl:free")
+
+            for alias in ("sonnet", "claude-opus-4-6"):
+                rc_nat, out_nat = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, model=alias, dry_run=True)
+                self.assertEqual(rc_nat, 0)
+                d_nat = json.loads(out_nat)
+                self.assertEqual(d_nat["backend"], "native")
+                self.assertEqual(d_nat["provider"], "claude")
+                self.assertEqual(d_nat["model"], alias)
+                self.assertEqual(d_nat["command"][0], fake_claude)
+
+            rc_or, out_or = cli.execute_subagent(
+                prompt="hi", cwd=self.tmp_dir, model="deepseek/deepseek-r1:free", dry_run=True
+            )
+            self.assertEqual(rc_or, 0)
+            d_or = json.loads(out_or)
+            self.assertEqual((d_or["backend"], d_or["provider"], d_or["model"]), ("crouter", "openrouter", "deepseek/deepseek-r1:free"))
+
+            rc_ol, out_ol = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, provider="ollama", dry_run=True)
+            self.assertEqual(rc_ol, 0)
+            d_ol = json.loads(out_ol)
+            self.assertEqual(d_ol["provider"], "ollama")
+            self.assertEqual(d_ol["command"][:3], [fake_crouter, "ollama", "--once"])
+
+            m_proc = run_cli_subprocess(["models", "--json"], env=os.environ.copy())
+            m_data = json.loads(m_proc.stdout)
+            self.assertEqual(m_data["defaultRoute"]["model"], "nvidia/nemotron-3.5-super-vl:free")
+            self.assertIn("sonnet", m_data["nativeAliases"])
+            self.assertEqual(len(m_data["crouter"]["providers"]), 2)
+
+    def test_minimal_cli_syntax_auto_stdin_and_role_presets(self):
+        env = self._clean_cli_env()
+
+        p1 = run_cli_subprocess(["--allow-unconfigured", "--dry-run", "--readonly", "Audit src/"], env=env)
+        d1 = json.loads(p1.stdout)
+        self.assertEqual(d1["allowedTools"], "readonly")
+        self.assertIn("-p", d1["command"])
+        self.assertIn("Audit src/", d1["command"])
+
+        p2 = run_cli_subprocess(
+            ["--allow-unconfigured", "--dry-run"],
+            input_text="From piped stdin\nLine 2",
+            env=env,
+        )
+        self.assertIn("From piped stdin\nLine 2", json.loads(p2.stdout)["command"])
+
+        p3 = run_cli_subprocess(["--allow-unconfigured", "--dry-run", "-w", "Refactor auth module"], env=env)
+        d3 = json.loads(p3.stdout)
+        self.assertIn("Refactor auth module", d3["command"])
+        self.assertIn("--worktree", d3["command"])
+        wt_idx = d3["command"].index("--worktree")
+        self.assertNotEqual(d3["command"][wt_idx + 1] if wt_idx + 1 < len(d3["command"]) else None, "Refactor auth module")
+
+        p4 = run_cli_subprocess(["--allow-unconfigured", "--dry-run", "-w", "feat-auth", "Refactor auth module"], env=env)
+        d4 = json.loads(p4.stdout)
+        wt_idx4 = d4["command"].index("--worktree")
+        self.assertEqual(d4["command"][wt_idx4 + 1], "feat-auth")
+        self.assertIn("Refactor auth module", d4["command"])
+
+    def test_native_verbs_send_fork_ps_show_stop_rm_clear(self):
+        fake_claude = self._make_fake_exec(
+            "claude",
+            "#!/bin/sh\n"
+            "if echo \"$*\" | grep -q -- '--fork-session'; then\n"
+            "  printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":100,\"num_turns\":1,\"session_id\":\"99999999-9999-9999-9999-999999999999\",\"result\":\"Forked ok\"}\\n'\n"
+            "else\n"
+            "  printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":100,\"num_turns\":1,\"session_id\":\"88888888-8888-8888-8888-888888888888\",\"result\":\"Verb ok\"}\\n'\n"
+            "fi\n",
+        )
+        env = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_claude, CODEX_THREAD_ID="codex-verb-test")
+
+        p1 = run_cli_subprocess(["--allow-unconfigured", "-C", self.tmp_dir, "--json", "-q", "Initial task"], env=env)
+        d1 = json.loads(p1.stdout)
+        self.assertEqual(d1["session"]["id"], 1)
+        self.assertEqual(os.path.realpath(d1["session"]["cwd"]), os.path.realpath(self.tmp_dir))
+
+        p2 = run_cli_subprocess(["send", "1", "--allow-unconfigured", "--cwd", self.tmp_dir, "--json", "-q", "Follow up"], env=env)
+        self.assertEqual(json.loads(p2.stdout)["session"]["id"], 1)
+
+        p3 = run_cli_subprocess(["fork", "1", "--allow-unconfigured", "--cwd", self.tmp_dir, "--json", "-q", "Branch out"], env=env)
+        d3 = json.loads(p3.stdout)
+        self.assertEqual(d3["session"]["id"], 2)
+        self.assertEqual(d3["session"]["uuid"], "99999999-9999-9999-9999-999999999999")
+
+        ps_proc = run_cli_subprocess(["ps", "--cwd", self.tmp_dir, "--json"], env=env)
+        ps_data = json.loads(ps_proc.stdout)
+        self.assertEqual(len(ps_data["sessions"]), 2)
+        self.assertEqual(ps_data["sessions"][0]["turns"], 2)
+
+        show_proc = run_cli_subprocess(["show", "2", "--cwd", self.tmp_dir, "--json"], env=env)
+        self.assertEqual(json.loads(show_proc.stdout)["session"]["id"], 2)
+
+        sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        reaper = threading.Thread(target=sleeper.wait, daemon=True)
+        reaper.start()
+        try:
+            stop_id, _ = cli.register_running_session(
+                self.tmp_dir, "77777777-7777-7777-7777-777777777777", "Sleeping", "m1", pid=sleeper.pid
+            )
+            self.assertEqual(stop_id, 3)
+            stop_proc = run_cli_subprocess(["stop", "3", "--cwd", self.tmp_dir, "--json"], env=env)
+            stop_data = json.loads(stop_proc.stdout)
+            self.assertTrue(stop_data["ok"])
+            self.assertTrue(stop_data["wasRunning"])
+            self.assertEqual(stop_data["status"], "stopped")
+            sleeper.wait(timeout=3)
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+            reaper.join(timeout=3)
+
+        rm_proc = run_cli_subprocess(["rm", "3", "--cwd", self.tmp_dir, "--json"], env=env)
+        self.assertTrue(json.loads(rm_proc.stdout)["ok"])
+        clr_proc = run_cli_subprocess(["clear", "--cwd", self.tmp_dir, "--json"], env=env)
+        self.assertEqual(json.loads(clr_proc.stdout)["removed"], 2)
 
 
 if __name__ == "__main__":

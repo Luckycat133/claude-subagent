@@ -1,0 +1,224 @@
+"""Inspect Git worktrees and summarize changes made during a subagent run."""
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import subprocess
+
+
+def _run_git(target_dir: str, *args: str):
+    return subprocess.run(
+        ["git", *args],
+        check=False,
+        cwd=target_dir,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+
+def get_git_head(target_dir: str):
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc = _run_git(target_dir, "rev-parse", "HEAD")
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    return None
+
+
+def list_git_worktrees(target_dir: str) -> list:
+    """Return list of dicts: [{'path': str, 'head': str, 'branch': str}]."""
+    try:
+        proc = _run_git(target_dir, "worktree", "list", "--porcelain")
+        if proc.returncode != 0:
+            return []
+        entries = []
+        current = {}
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                if current.get("path"):
+                    entries.append(current)
+                current = {}
+                continue
+            if line.startswith("worktree "):
+                current["path"] = os.path.abspath(line[len("worktree "):].strip())
+            elif line.startswith("HEAD "):
+                current["head"] = line[len("HEAD "):].strip()
+            elif line.startswith("branch "):
+                ref = line[len("branch "):].strip()
+                current["branch"] = ref.replace("refs/heads/", "", 1)
+        if current.get("path"):
+            entries.append(current)
+        return entries
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
+    """Locate the active worktree (path, branch) created/used by `claude --worktree`."""
+    if not worktree_arg:
+        return None, None
+
+    post_worktrees = list_git_worktrees(target_cwd)
+    pre_paths = {w["path"] for w in pre_worktrees}
+
+    if isinstance(payload, dict):
+        for key in ("worktreePath", "worktree_path", "worktree"):
+            val = payload.get(key)
+            if isinstance(val, str) and os.path.isdir(val):
+                abs_val = os.path.abspath(val)
+                branch = next((w.get("branch") for w in post_worktrees if w["path"] == abs_val), None)
+                return abs_val, branch
+
+    added = [w for w in post_worktrees if w["path"] not in pre_paths]
+    if len(added) == 1:
+        return added[0]["path"], added[0].get("branch")
+
+    if isinstance(worktree_arg, str) and worktree_arg.strip().lower() not in ("true", "1"):
+        name = worktree_arg.strip()
+        candidates = added or post_worktrees
+        for w in candidates:
+            base = os.path.basename(w["path"])
+            branch = w.get("branch") or ""
+            if base == name or branch == name or branch.endswith(f"/{name}") or branch == f"worktree-{name}":
+                return w["path"], branch
+
+    if added:
+        return added[-1]["path"], added[-1].get("branch")
+
+    return None, None
+
+
+def _parse_shortstat(output: str) -> tuple:
+    m = re.search(
+        r"(\d+)\s+file[s]?\s+changed"
+        r"(?:,\s*(\d+)\s+insertion[s]?\(\+\))?"
+        r"(?:,\s*(\d+)\s+deletion[s]?\(\-\))?",
+        output or "",
+    )
+    if not m:
+        return 0, 0, 0
+    return int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0)
+
+
+def snapshot_git_state(target_dir: str):
+    """Capture pre-run dirty file signatures {path: (status, mtime_ns, size)} to isolate run deltas."""
+    try:
+        proc = _run_git(target_dir, "status", "--porcelain")
+        if proc.returncode != 0:
+            return None
+        snap = {}
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            status_code = line[:2].strip() or "M"
+            path = line[3:].strip() if len(line) > 3 else line[2:].strip()
+            abs_p = os.path.join(target_dir, path)
+            try:
+                st = os.stat(abs_p)
+                sig = (status_code, st.st_mtime_ns, st.st_size)
+            except OSError:
+                sig = (status_code, None, None)
+            snap[path] = sig
+        return snap
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def get_git_changes(target_dir: str, base_head: str | None = None, pre_snapshot: dict | None = None):
+    """Return compact diff summary (run-delta aware when pre_snapshot given) and per-file status list."""
+    try:
+        post_snap = snapshot_git_state(target_dir)
+        if post_snap is None:
+            return "", []
+        file_items = [(sig[0], path) for path, sig in post_snap.items()]
+
+        commit_note = ""
+        current_head = get_git_head(target_dir)
+        if base_head and current_head and current_head != base_head:
+            rev_count = _run_git(target_dir, "rev-list", "--count", f"{base_head}..HEAD")
+            c_diff = _run_git(target_dir, "diff", "--shortstat", f"{base_head}..HEAD")
+            c_files, c_add, c_del = _parse_shortstat(c_diff.stdout)
+            n_commits = rev_count.stdout.strip() or "1"
+            commit_note = f"{n_commits} commit(s) ({c_files} file(s), +{c_add}/-{c_del})"
+
+        if pre_snapshot is not None and len(pre_snapshot) > 0:
+            delta_items = [
+                (sig[0], path)
+                for path, sig in post_snap.items()
+                if path not in pre_snapshot or pre_snapshot[path] != sig
+            ]
+            delta_items.extend(("R/clean", path) for path in pre_snapshot if path not in post_snap)
+
+            parts = []
+            if delta_items:
+                parts.append(
+                    f"{len(delta_items)} file(s) touched this run ({len(pre_snapshot)} pre-existing dirty)"
+                )
+            if commit_note:
+                parts.append(commit_note)
+            return ("; ".join(parts), delta_items) if parts else ("", [])
+
+        added = 0
+        deleted = 0
+        if file_items:
+            unstaged = _run_git(target_dir, "diff", "--shortstat")
+            staged = _run_git(target_dir, "diff", "--cached", "--shortstat")
+            _, u_add, u_del = _parse_shortstat(unstaged.stdout)
+            _, s_add, s_del = _parse_shortstat(staged.stdout)
+            added = u_add + s_add
+            deleted = u_del + s_del
+
+        parts = []
+        if file_items:
+            parts.append(f"{len(file_items)} working-tree file(s) changed, +{added}/-{deleted}")
+        if commit_note:
+            parts.append(commit_note)
+        return ("; ".join(parts), file_items) if parts else ("", [])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "", []
+
+
+def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path: str | None = None, *, head_fn=None) -> dict:
+    """Snapshot repository HEAD, worktrees, and pre-existing dirty tree before a subagent run."""
+    resolve_head = get_git_head if head_fn is None else head_fn
+    base_head = resolve_head(target_cwd)
+    is_git_repo = base_head is not None
+    active_prior_wt = prior_worktree_path if (prior_worktree_path and os.path.isdir(prior_worktree_path)) else None
+    git_snap_dir = active_prior_wt or target_cwd
+    return {
+        "is_git_repo": is_git_repo,
+        "base_head": base_head,
+        "active_prior_wt": active_prior_wt,
+        "wt_base_head": resolve_head(active_prior_wt) if (is_git_repo and active_prior_wt) else base_head,
+        "pre_worktrees": list_git_worktrees(target_cwd) if (is_git_repo and worktree_arg) else [],
+        "pre_git_snap": None if (not is_git_repo or worktree_arg) else snapshot_git_state(git_snap_dir),
+    }
+
+
+def resolve_git_outcome(target_cwd: str, worktree_arg, baseline: dict, payload: dict | None = None) -> tuple:
+    """Resolve post-run `(worktree_path, worktree_branch, git_inspect_dir, git_summary, git_files)`."""
+    is_git_repo = baseline["is_git_repo"]
+    active_prior_wt = baseline["active_prior_wt"]
+    new_wt_path, new_wt_branch = (
+        detect_worktree_info(target_cwd, worktree_arg, baseline["pre_worktrees"], payload)
+        if is_git_repo
+        else (None, None)
+    )
+    worktree_path = new_wt_path or active_prior_wt
+    worktree_branch = new_wt_branch
+    if worktree_path and not worktree_branch and is_git_repo:
+        real_wt = os.path.realpath(worktree_path)
+        worktree_branch = next(
+            (w.get("branch") for w in list_git_worktrees(target_cwd) if os.path.realpath(w["path"]) == real_wt),
+            None,
+        )
+
+    git_inspect_dir = worktree_path or target_cwd
+    if not is_git_repo:
+        return worktree_path, worktree_branch, git_inspect_dir, "", []
+
+    eff_base_head = baseline["wt_base_head"] if (active_prior_wt and not new_wt_path) else baseline["base_head"]
+    eff_pre_snap = None if new_wt_path else baseline["pre_git_snap"]
+    git_summary, git_files = get_git_changes(git_inspect_dir, base_head=eff_base_head, pre_snapshot=eff_pre_snap)
+    return worktree_path, worktree_branch, git_inspect_dir, git_summary, git_files

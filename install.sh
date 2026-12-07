@@ -39,15 +39,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-chmod +x "$SCRIPT_DIR/bin/claude-subagent"
 mkdir -p "$BIN_DIR"
-ln -sf "$SCRIPT_DIR/bin/claude-subagent" "$BIN_DIR/claude-subagent"
+if [[ ! "$BIN_DIR/claude-subagent" -ef "$SCRIPT_DIR/bin/claude-subagent" ]]; then
+  ln -sf "$SCRIPT_DIR/bin/claude-subagent" "$BIN_DIR/claude-subagent"
+fi
 echo "Installed CLI: $BIN_DIR/claude-subagent -> $SCRIPT_DIR/bin/claude-subagent"
 
 if [ "$INSTALL_ALL" -eq 1 ] && [ ${#SKILL_DIRS[@]} -eq 0 ]; then
   for candidate in \
     "${HOME}/.agents/skills" \
-    "${HOME}/.claude/skills" \
     "${HOME}/.gemini/config/skills" \
     "${HOME}/.codex/skills"; do
     if [ -d "$candidate" ]; then
@@ -56,13 +56,9 @@ if [ "$INSTALL_ALL" -eq 1 ] && [ ${#SKILL_DIRS[@]} -eq 0 ]; then
   done
 fi
 
-for sdir in "${SKILL_DIRS[@]:-}"; do
-  [ -n "$sdir" ] || continue
-  mkdir -p "$sdir"
-  target="$sdir/claude-subagent"
-  ln -sfn "$SCRIPT_DIR/skills/claude-subagent" "$target"
-  echo "Installed skill: $target -> $SCRIPT_DIR/skills/claude-subagent"
-done
+if [ ${#SKILL_DIRS[@]} -gt 0 ]; then
+  python3 "$SCRIPT_DIR/scripts/install_skill.py" "$SCRIPT_DIR/skills/claude-subagent" "${SKILL_DIRS[@]}"
+fi
 
 if [ "$INSTALL_AGENTS" -eq 1 ]; then
   AGENTS_DST="${HOME}/.claude/agents"
