@@ -17,7 +17,7 @@ claude-subagent -C /path/to/repo send 1 "Verify the fix against the original fai
 
 - Set `-C` (`--cwd`, `--workspace`) to the target directory. Its real path scopes numbered sessions, `send`, `fork`, `ps`, `stop` and `-c`. Default to the current directory. Use `ps --all` across workspaces.
 - Brief each worker on goal, scope, prohibited changes, essential facts, verification commands and return format. Pipe multiline briefs via stdin or `-p -`. Use `-w` to isolate writes and `--role review` or `--readonly` for independent review. See [team patterns](references/team-topologies.md).
-- Defaults include strict MCP, no Chrome and bypassPermissions. Give only the access needed. Opt in via `--with-mcp`, `--mcp-config` or `--chrome` when required. Progress goes to stderr unless `-q`. Avoid arbitrary timeouts. Inspect `show <id>` or `ps` before retrying interrupted work. See [recovery](references/exception-handling.md).
+- Defaults include strict MCP, no Chrome and bypassPermissions. Give only the access needed. Opt in via `--with-mcp`, `--mcp-config` or `--chrome` when required. Progress goes to stderr unless `-q`. Avoid arbitrary timeouts. Concurrent `send`/`-r`/`-c` on an active or unconfirmed round is atomically rejected (`fork <id>` or confirm `stop <id>` first), and `stop`/`rm` verifies full process-group exit before succeeding. Inspect `show <id>` or `ps` before retrying interrupted work. See [recovery](references/exception-handling.md).
 - Verify file changes, `git status --short`, `git diff --stat`, exit codes and integration yourself. Worktree changes stay on their branch until integrated. A successful CLI exit alone does not establish task completion.
 
 ## Setup and routing
