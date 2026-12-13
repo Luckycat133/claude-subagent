@@ -523,6 +523,65 @@ class TestClaudeSubagent(unittest.TestCase):
             self.assertEqual(env_data["report"], "Done cleanly")
             self.assertIn("Tool `Bash`: pytest -q", env_data["lastActivity"])
 
+    def test_clean_output_requires_a_result_not_a_progress_event(self):
+        for event in (
+            {},
+            {"session_id": "pending"},
+            {"type": "system", "subtype": "init", "session_id": "pending"},
+            {"type": "assistant", "result": "not final"},
+        ):
+            for indent in (None, 2):
+                with self.subTest(event=event, indent=indent):
+                    self.assertIsNone(cli.clean_output(json.dumps(event, indent=indent)))
+
+        legacy = {"session_id": "legacy", "result": "done"}
+        terminal = {"type": "result", "result": "final\u2028line"}
+        self.assertEqual(cli.clean_output(json.dumps(legacy)), legacy)
+        self.assertEqual(cli.clean_output(json.dumps(terminal, indent=2)), terminal)
+        events = [dict(terminal, result="early"), terminal, legacy, {"type": "system"}]
+        stream = "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+        self.assertEqual(cli.clean_output(stream), terminal)
+
+    def test_incomplete_stream_with_zero_exit_fails_and_keeps_progress(self):
+        fake_claude = self._make_fake_exec(
+            "claude",
+            "#!/bin/sh\n"
+            "echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sid-partial\"}'\n"
+            "echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Working\"}]}}'\n"
+            "echo '{\"type\":\"result\",'\n",
+        )
+        proc = run_cli_subprocess(
+            ["--allow-unconfigured", "--json", "-p", "Run check"],
+            cwd=self.tmp_dir, env=self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_claude), check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
+        output = json.loads(proc.stdout)
+        self.assertFalse(output["ok"])
+        self.assertEqual(output["exitCode"], 1)
+        self.assertEqual(output["status"], "failed")
+        self.assertEqual(output["report"], "")
+        self.assertIn("final result", output["error"])
+        self.assertEqual(output["lastActivity"], "Working")
+        self.assertEqual(output["session"]["uuid"], "sid-partial")
+        entry = cli.resolve_session_entry(self.tmp_dir, "1")
+        self.assertEqual(entry["status"], "failed")
+        self.assertIsNone(entry["pid"])
+
+    def test_raw_json_exit_code_reflects_result_and_preserves_payload(self):
+        for payload, expected in (
+            ({"type": "system", "subtype": "init"}, 1),
+            ({"type": "result", "is_error": True, "result": "failed"}, 1),
+            ({"type": "result", "is_error": False, "result": "done"}, 0),
+        ):
+            with self.subTest(payload=payload):
+                fake_claude = self._make_fake_exec("claude", f"#!/bin/sh\necho '{json.dumps(payload)}'\n")
+                proc = run_cli_subprocess(
+                    ["--allow-unconfigured", "--ephemeral", "--raw-json", "-p", "Run check"],
+                    cwd=self.tmp_dir, env=self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_claude), check=False,
+                )
+                self.assertEqual(proc.returncode, expected)
+                self.assertEqual(json.loads(proc.stdout), payload)
+
     def test_running_session_stale_pid_and_realpath_canonicalization(self):
         real_ws = os.path.realpath(os.path.join(self.tmp_dir, "real_ws"))
         os.makedirs(real_ws)

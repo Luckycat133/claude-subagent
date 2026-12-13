@@ -245,9 +245,11 @@ def execute_subagent(
             quiet=quiet,
         )
         if raw_json:
-            return (0 if returncode == 0 else 1), (cli._dump_json(payload) if payload else stdout)
+            return (0 if success else 1), (cli._dump_json(payload) if payload else stdout)
 
-        if payload and payload.get("is_error") and payload.get("result"):
+        if returncode == 0 and payload is None:
+            error_blob = "Claude exited without a final result." + (f"\n{stderr.strip()}" if stderr.strip() else "")
+        elif payload and payload.get("is_error") and payload.get("result"):
             error_blob = str(payload["result"]) + (f"\n{stderr.strip()}" if stderr and stderr.strip() else "")
         else:
             error_blob = stderr or stdout

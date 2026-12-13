@@ -91,27 +91,33 @@ class StreamStateTracker:
         return None
 
 
-def clean_output(raw_text: str):
-    """Strip ANSI escapes and locate/parse the final result JSON payload (supports stream-json & json)."""
-    cleaned = ANSI_ESCAPE.sub("", raw_text or "")
-    best, best_priority = None, 0
-    for line in cleaned.splitlines():
-        obj = parse_stream_event(line)
-        if obj is None or not line.strip().endswith("}"):
-            continue
-        priority = 2 if obj.get("type") == "result" else (1 if ("result" in obj or "session_id" in obj) else 0)
-        if priority >= best_priority:
-            best, best_priority = obj, priority
-    if best is not None:
-        return best
+def _is_result(obj) -> bool:
+    # Legacy JSON results can omit the type. Progress events also carry session IDs.
+    return obj is not None and (obj.get("type") == "result" or ("type" not in obj and "result" in obj))
 
+
+def clean_output(raw_text: str):
+    """Return the last explicit result, falling back to a legacy JSON result."""
+    cleaned = ANSI_ESCAPE.sub("", raw_text or "")
+    explicit = legacy = None
+    # Only newlines delimit NDJSON; other Unicode line separators can occur in strings.
+    for line in cleaned.split("\n"):
+        obj = parse_stream_event(line)
+        if not _is_result(obj):
+            continue
+        if obj.get("type") == "result":
+            explicit = obj
+        else:
+            legacy = obj
+    if explicit or legacy:
+        return explicit or legacy
+
+    # Pretty-printed JSON, possibly surrounded by non-JSON log lines.
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start != -1 and end > start:
-        try:
-            obj = json.loads(cleaned[start : end + 1])
-            return obj if isinstance(obj, dict) else None
-        except json.JSONDecodeError:
-            pass
+        obj = parse_stream_event(cleaned[start : end + 1])
+        if _is_result(obj):
+            return obj
     return None
 
 
