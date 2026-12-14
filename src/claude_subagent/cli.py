@@ -342,9 +342,39 @@ def build_command(
     return [resolved_claude] + claude_args
 
 
+_LEADING_VALUE_FLAGS = frozenset({"-C", "--cwd", "--workspace"})
+_DISPATCH_VERBS = frozenset({
+    "setup", "config", "models", "doctor", "sessions",
+    "list", "ps", "clear", "show", "stop", "rm", "close",
+    "run", *FOLLOWUP_VERBS,
+})
+
+
+def _extract_leading_verb(raw_argv: list) -> tuple[str | None, list]:
+    """Find a subcommand verb even when workspace flags (-C/--cwd/--workspace) precede it."""
+    i = 0
+    n = len(raw_argv)
+    while i < n:
+        tok = raw_argv[i]
+        if tok == "--":
+            return None, list(raw_argv)
+        if tok in _LEADING_VALUE_FLAGS:
+            i += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in _LEADING_VALUE_FLAGS):
+            i += 1
+            continue
+        if tok.startswith("-"):
+            return None, list(raw_argv)
+        if tok in _DISPATCH_VERBS:
+            return tok, list(raw_argv[:i]) + list(raw_argv[i + 1 :])
+        return None, list(raw_argv)
+    return None, list(raw_argv)
+
+
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    verb = raw_argv[0] if raw_argv else None
+    verb, verb_rest = _extract_leading_verb(raw_argv)
 
     direct_handlers = {
         "setup": handle_setup,
@@ -354,23 +384,37 @@ def main(argv=None):
         "sessions": handle_sessions,
     }
     if verb in direct_handlers:
-        sys.exit(direct_handlers[verb](raw_argv[1:]))
+        sys.exit(direct_handlers[verb](verb_rest))
     if verb in ("list", "ps"):
-        sys.exit(handle_sessions(["list"] + raw_argv[1:]))
+        sys.exit(handle_sessions(["list"] + verb_rest))
     if verb == "clear":
-        sys.exit(handle_sessions(["clear"] + raw_argv[1:]))
+        sys.exit(handle_sessions(["clear"] + verb_rest))
 
     target_verbs = {"show": "show", "stop": "stop", "rm": "delete", "close": "delete"}
     if verb in target_verbs:
-        sys.exit(_handle_target_verb(target_verbs[verb], raw_argv[1:]))
+        sys.exit(_handle_target_verb(target_verbs[verb], verb_rest))
 
     sub_verb = None
     preset_resume = None
     if verb == "run" or verb in FOLLOWUP_VERBS:
         sub_verb = verb
-        raw_argv = raw_argv[1:]
-        if sub_verb in FOLLOWUP_VERBS and raw_argv and not raw_argv[0].startswith("-") and raw_argv[0] != "--":
-            preset_resume, raw_argv = raw_argv[0], raw_argv[1:]
+        raw_argv = verb_rest
+        if sub_verb in FOLLOWUP_VERBS:
+            idx = 0
+            while idx < len(raw_argv):
+                tok = raw_argv[idx]
+                if tok == "--":
+                    break
+                if tok in _LEADING_VALUE_FLAGS:
+                    idx += 2
+                    continue
+                if any(tok.startswith(f"{flag}=") for flag in _LEADING_VALUE_FLAGS):
+                    idx += 1
+                    continue
+                if not tok.startswith("-"):
+                    preset_resume = tok
+                    raw_argv = raw_argv[:idx] + raw_argv[idx + 1 :]
+                break
 
     if "--" in raw_argv:
         sep_idx = raw_argv.index("--")

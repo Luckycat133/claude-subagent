@@ -865,6 +865,42 @@ class TestClaudeSubagent(unittest.TestCase):
         clr_proc = run_cli_subprocess(["clear", "--cwd", self.tmp_dir, "--json"], env=env)
         self.assertEqual(json.loads(clr_proc.stdout)["removed"], 2)
 
+    def test_leading_workspace_flag_before_subcommand_verbs(self):
+        fake_claude = self._make_fake_exec(
+            "claude",
+            "#!/bin/sh\n"
+            "printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":50,\"num_turns\":1,\"session_id\":\"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\",\"result\":\"Leading flag ok\"}\\n'\n",
+        )
+        env = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_claude, CODEX_THREAD_ID="codex-leading-flag-test")
+
+        p1 = run_cli_subprocess(["--allow-unconfigured", "-C", self.tmp_dir, "--json", "-q", "Seed session"], env=env)
+        self.assertEqual(json.loads(p1.stdout)["session"]["id"], 1)
+
+        # -C <dir> ps must list sessions, NOT launch a new LLM session with prompt "ps"
+        ps_proc = run_cli_subprocess(["-C", self.tmp_dir, "ps", "--json"], env=env)
+        ps_data = json.loads(ps_proc.stdout)
+        self.assertEqual(len(ps_data["sessions"]), 1)
+        self.assertEqual(ps_data["sessions"][0]["id"], 1)
+
+        # -C <dir> show 1 and --workspace=<dir> list must dispatch subcommands
+        show_proc = run_cli_subprocess(["-C", self.tmp_dir, "show", "1", "--json"], env=env)
+        self.assertEqual(json.loads(show_proc.stdout)["session"]["id"], 1)
+        list_proc = run_cli_subprocess([f"--workspace={self.tmp_dir}", "list", "--json"], env=env)
+        self.assertEqual(len(json.loads(list_proc.stdout)["sessions"]), 1)
+
+        # -C <dir> send 1 "Follow up" must resume session #1 rather than spawning session #2
+        send_proc = run_cli_subprocess(["-C", self.tmp_dir, "send", "1", "--allow-unconfigured", "--json", "-q", "Follow up"], env=env)
+        send_data = json.loads(send_proc.stdout)
+        self.assertEqual(send_data["session"]["id"], 1)
+        ps2_proc = run_cli_subprocess(["-C", self.tmp_dir, "ps", "--json"], env=env)
+        ps2_data = json.loads(ps2_proc.stdout)
+        self.assertEqual(len(ps2_data["sessions"]), 1)
+        self.assertEqual(ps2_data["sessions"][0]["turns"], 2)
+
+        # -C <dir> clear must clear the workspace registry
+        clr_proc = run_cli_subprocess(["-C", self.tmp_dir, "clear", "--json"], env=env)
+        self.assertEqual(json.loads(clr_proc.stdout)["removed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
