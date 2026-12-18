@@ -1,12 +1,57 @@
 # claude-subagent
 
-> Native-grade Skill + CLI architecture turning Claude Code (native or paired with `crouter`) into a fast, streaming, target-workspace-bound, worktree-isolated subagent pool with `send`, `fork`, `ps`, `stop`, `models`, `doctor`, and zero external dependencies.
+> Headless Claude Code subagent runner (`v0.4.0`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated, context-shielding subagent pool for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with zero permanent MCP overhead and zero third-party Python dependencies.
 
-- [README](README.md): Overview, installation (`npx skills add Luckycat133/claude-subagent`, `uv tool install`, `./install.sh`), first-run setup, and quickstart.
-- [README (简体中文)](README.zh-CN.md): Chinese documentation.
-- [Agent Skill](skills/claude-subagent/SKILL.md): Universal `claude-subagent` skill covering setup preflight, proactive team spin-up, outcome-oriented briefing, and verification.
-- [Team Topologies](skills/claude-subagent/references/team-topologies.md): Minimal effective team topologies and concise brief contract.
-- [Exception Handling](skills/claude-subagent/references/exception-handling.md): Structured recovery playbook for review loops, user/GUI contention, timeouts, and outages.
-- [Recipes & Flags](skills/claude-subagent/references/recipes-and-flags.md): Setup commands, everyday recipes, full CLI flag & environment variable reference.
-- [CLI Source](src/claude_subagent/cli.py): Stdlib-only Python 3.9+ runner.
-- [Starter Agents](agents/workflow-implementer.md): Optional `workflow-researcher`, `workflow-implementer`, and `workflow-reviewer` definitions for `~/.claude/agents/`.
+## What It Solves
+
+External AI coding agents and terminal orchestrators cannot share Claude Code's internal `Agent` tool without spinning up heavy MCP servers or losing track of workspace state. `claude-subagent` provides a lightweight, IDE-agnostic CLI + progressive Skill that spawns, tracks, resumes, forks, and cleanly terminates headless Claude Code workers per workspace.
+
+## Install
+
+```bash
+# 1. Universal Agent Skill (via skills.sh)
+npx skills add Luckycat133/claude-subagent
+
+# 2. Python CLI (uv tool or pip)
+uv tool install git+https://github.com/Luckycat133/claude-subagent.git
+
+# 3. Full local install (CLI symlink + detected skill dirs + starter agents)
+git clone https://github.com/Luckycat133/claude-subagent.git && cd claude-subagent && ./install.sh --all
+```
+
+Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crouter` for multi-provider/Ollama/OpenRouter routing via `--once`).
+
+## Core `v0.4.0` CLI Verbs & Setup
+
+- `claude-subagent setup --discover` — inspect available `claude` CLI, optional `crouter` providers/models, and local agents
+- `claude-subagent setup --backend native --provider claude --delegation-mode proactive` — persist default route and policies (`~/.config/claude-subagent/config.json`)
+- `claude-subagent [-C <dir>] [-w [branch]] [-R|--readonly] [-m <model>] "<task>"` — spawn a workspace-bound worker (pipes `stdin`, supports `--json`)
+- `claude-subagent send <id> "<msg>"` — resume numbered session `#id` in its workspace (aliases: `reply`, `followup`, `resume`)
+- `claude-subagent fork <id> "<msg>"` — branch session `#id` into a new numbered session (`--fork-session`)
+- `claude-subagent ps [--all] [--status running|completed|failed|interrupted|stopped] [--limit N] [--sort recent|id] [--prune]` — list or prune stale-PID sessions (`sessions prune [--all]`)
+- `claude-subagent show <id>` — inspect session status, model, worktree, and native transcript path
+- `claude-subagent stop <id>` — terminate a running session's process group and confirm exit
+- `claude-subagent rm <id>` — stop (if running) and remove a session entry (`clear` clears all for workspace)
+- `claude-subagent models [--json]` — list saved default route, native Claude aliases (`sonnet`, `opus`, `haiku`, `fable`), and `crouter` providers
+- `claude-subagent doctor [-C <dir>] [--json]` — read-only health check for config, binaries, routes, and workspace sessions
+
+## Key Differentiators
+
+- **Python 3.9+ stdlib-only**: zero third-party Python dependencies and zero always-on MCP schema token overhead (`--strict-mcp-config` and `--no-chrome` enabled by default).
+- **Target-workspace session binding**: `-C` / `--cwd` / `--workspace` canonicalized via `realpath` scopes numbered sessions (`#1`, `#2`, `-c`, `send`, `fork`, `ps`, `stop`) identically across IDEs.
+- **Native Claude Code transcript persistence**: passes pre-assigned `--session-id` by default (skip with `--ephemeral`) so native Claude Code JSONL transcripts and crash recovery work out of the box.
+- **Git worktree isolation**: `-w` / `--worktree [branch]` isolates parallel writes, preserves `worktree_path` across resumes, and reports run-delta git changes.
+- **Atomic active-round admission & process-group teardown**: concurrent resume/continue of an active or starting round is atomically rejected before launching a duplicate worker; `stop` / `rm` escalates `SIGINT -> SIGTERM -> SIGKILL` across the full process group and confirms exit before reporting success.
+
+## Documentation & Source Index
+
+- [README (English)](README.md): Overview, installation, quick start, CLI reference, and project layout.
+- [README (简体中文)](README.zh-CN.md): Chinese documentation and CLI reference.
+- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.4.0`).
+- [Agent Skill](skills/claude-subagent/SKILL.md): Concise orchestration rules, setup preflight, and verification workflow.
+- [Team Topologies](skills/claude-subagent/references/team-topologies.md): Minimal effective team patterns and brief contract.
+- [Exception Handling](skills/claude-subagent/references/exception-handling.md): Recovery playbook for active-round locks, timeouts, and interrupted sessions.
+- [Recipes & Flags](skills/claude-subagent/references/recipes-and-flags.md): Complete CLI verb, flag, and environment variable reference.
+- [CLI Entry & Parser](src/claude_subagent/cli_parser.py): Exact execution flags and presets.
+- [Subcommand Handlers](src/claude_subagent/subcommands.py): `setup`, `config`, `models`, `doctor`, `sessions`, `ps`, `show`, `stop`, `rm` implementations.
+- [Starter Agents](agents/workflow-implementer.md): Optional `workflow-researcher`, `workflow-implementer`, and `workflow-reviewer` templates for `~/.claude/agents/`.

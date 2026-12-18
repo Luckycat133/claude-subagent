@@ -1,10 +1,8 @@
 """Read Claude JSON output and session transcripts, track live stream events, and format reports."""
 from __future__ import annotations
 
-import datetime
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 
@@ -55,28 +53,6 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
     return model, activity, last_text
 
 
-def _nonneg_int(val) -> int:
-    try:
-        return max(0, int(val or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def extract_cache_creation_tokens(usage_obj: dict | None) -> int:
-    if not isinstance(usage_obj, dict):
-        return 0
-    direct = _nonneg_int(usage_obj.get("cache_creation_input_tokens"))
-    cc = usage_obj.get("cache_creation")
-    if isinstance(cc, dict):
-        e5m = _nonneg_int(cc.get("ephemeral_5m_input_tokens"))
-        e1h = _nonneg_int(cc.get("ephemeral_1h_input_tokens"))
-        return max(direct, e5m + e1h)
-    return direct
-
-
-_extract_cache_creation_tokens = extract_cache_creation_tokens
-
-
 class StreamStateTracker:
     """Stateful accumulator for live `stream-json` NDJSON events during a subagent run."""
 
@@ -87,40 +63,6 @@ class StreamStateTracker:
         self.last_activity = None
         self.last_text = None
         self.last_reported_activity = None
-        self.usage = {
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "cache_read_input_tokens": 0,
-            "cache_creation_input_tokens": 0,
-        }
-        self._message_usage_by_id: dict[tuple[str, ...], dict[str, int]] = {}
-        self._anon_usage = {
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "cache_read_input_tokens": 0,
-            "cache_creation_input_tokens": 0,
-        }
-        self._has_result_usage = False
-
-    @staticmethod
-    def _extract_usage_vals(usage_obj: dict | None) -> dict[str, int] | None:
-        if not isinstance(usage_obj, dict):
-            return None
-        return {
-            "input_tokens": _nonneg_int(usage_obj.get("input_tokens")),
-            "output_tokens": _nonneg_int(usage_obj.get("output_tokens")),
-            "cache_read_input_tokens": _nonneg_int(usage_obj.get("cache_read_input_tokens")),
-            "cache_creation_input_tokens": _extract_cache_creation_tokens(usage_obj),
-        }
-
-    def _recompute_stream_usage(self) -> None:
-        if self._has_result_usage:
-            return
-        totals = dict(self._anon_usage)
-        for vals in self._message_usage_by_id.values():
-            for k, v in vals.items():
-                totals[k] = totals.get(k, 0) + v
-        self.usage = totals
 
     def consume_line(self, line: str):
         """Ingest one stdout line and return a new progress activity string when changed, else None."""
@@ -136,66 +78,43 @@ class StreamStateTracker:
             return None
         if etype == "assistant":
             self.turns += 1
-            msg = ev.get("message")
-            msg_model, msg_act, msg_txt = _extract_activity_from_assistant_message(msg)
-            if msg_model:
+            msg_model, msg_act, msg_txt = _extract_activity_from_assistant_message(ev.get("message"))
+            if msg_model and (msg_model != "<synthetic>" or self.model is None):
                 self.model = msg_model
             if msg_txt:
                 self.last_text = msg_txt
-            if isinstance(msg, dict) and msg_model != "<synthetic>" and not self._has_result_usage:
-                vals = self._extract_usage_vals(msg.get("usage"))
-                if vals and sum(vals.values()) > 0:
-                    msg_id = str(msg.get("id") or "").strip()
-                    req_id = str(ev.get("requestId") or ev.get("request_id") or "").strip()
-                    entry_uuid = str(ev.get("uuid") or "").strip()
-                    if msg_id or req_id:
-                        key: tuple[str, ...] | None = ("call", msg_id, req_id)
-                    elif entry_uuid:
-                        key = ("uuid", entry_uuid)
-                    else:
-                        key = None
-                    if key is not None:
-                        prev = self._message_usage_by_id.get(key)
-                        if not prev or sum(vals.values()) >= sum(prev.values()):
-                            self._message_usage_by_id[key] = vals
-                    else:
-                        for k, v in vals.items():
-                            self._anon_usage[k] = self._anon_usage.get(k, 0) + v
-                    self._recompute_stream_usage()
             if msg_act:
                 self.last_activity = msg_act
                 if msg_act != self.last_reported_activity:
                     self.last_reported_activity = msg_act
                     return msg_act
-        elif etype == "result":
-            vals = self._extract_usage_vals(ev.get("usage"))
-            if vals and sum(vals.values()) > 0:
-                self.usage = vals
-                self._has_result_usage = True
         return None
 
 
+def _is_result(obj) -> bool:
+    return obj is not None and (obj.get("type") == "result" or ("type" not in obj and "result" in obj))
+
+
 def clean_output(raw_text: str):
-    """Strip ANSI escapes and locate/parse the final result JSON payload (supports stream-json & json)."""
+    """Return the last explicit result, falling back to a legacy JSON result."""
     cleaned = ANSI_ESCAPE.sub("", raw_text or "")
-    best, best_priority = None, 0
-    for line in cleaned.splitlines():
+    explicit = legacy = None
+    for line in cleaned.split("\n"):
         obj = parse_stream_event(line)
-        if obj is None or not line.strip().endswith("}"):
+        if not _is_result(obj):
             continue
-        priority = 2 if obj.get("type") == "result" else (1 if ("result" in obj or "session_id" in obj) else 0)
-        if priority >= best_priority:
-            best, best_priority = obj, priority
-    if best is not None:
-        return best
+        if obj.get("type") == "result":
+            explicit = obj
+        else:
+            legacy = obj
+    if explicit or legacy:
+        return explicit or legacy
 
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start != -1 and end > start:
-        try:
-            obj = json.loads(cleaned[start : end + 1])
-            return obj if isinstance(obj, dict) else None
-        except json.JSONDecodeError:
-            pass
+        obj = parse_stream_event(cleaned[start : end + 1])
+        if _is_result(obj):
+            return obj
     return None
 
 
@@ -203,46 +122,23 @@ def _encode_claude_project_dir(cwd: str) -> str:
     return re.sub(r"[^a-zA-Z0-9-]", "-", os.path.abspath(cwd))
 
 
-def resolve_claude_config_dir(claude_config_dir: str | os.PathLike | None = None) -> Path:
-    """Resolve Claude Code configuration directory (explicit arg, $CLAUDE_CONFIG_DIR, or ~/.claude)."""
-    raw = str(claude_config_dir).strip() if claude_config_dir is not None else ""
-    if not raw:
-        raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    if raw:
-        return Path(os.path.expanduser(raw))
-    return Path.home() / ".claude"
-
-
-def is_vibe_usage_discoverable_claude_root(claude_dir: str | os.PathLike | None) -> tuple[bool, str]:
-    """Match Vibe Usage `claude-roots.js` auto-discovery rules for Claude config roots."""
-    if not claude_dir or not str(claude_dir).strip():
-        return False, "custom_root_not_auto_discovered"
-    raw_path = Path(os.path.abspath(os.path.expanduser(str(claude_dir))))
-    home_abs = Path(os.path.abspath(str(Path.home())))
-    home_res = Path.home().resolve()
-    if raw_path.resolve() == (home_res / ".claude").resolve():
-        return True, "default_root"
-    if (
-        (raw_path.parent in (home_abs, home_res) or raw_path.parent.resolve() == home_res)
-        and raw_path.name.startswith(".claude-")
-        and len(raw_path.name) > len(".claude-")
-    ):
-        return True, "profile_root"
-    return False, "custom_root_not_auto_discovered"
-
-
-def find_claude_transcript_path(
-    session_id: str | None,
-    cwd: str | None,
+def recover_session_telemetry(
+    cwd: str,
+    session_uuid: str,
+    claude_projects_dir: str | None = None,
     worktree_path: str | None = None,
-    claude_config_dir: str | os.PathLike | None = None,
-) -> Path | None:
-    """Locate Claude Code's session JSONL transcript checking worktree_path then cwd."""
-    if not session_id or session_id == "N/A":
-        return None
-    projects_root = resolve_claude_config_dir(claude_config_dir) / "projects"
-    if not projects_root.is_dir():
-        return None
+) -> dict:
+    """Locate Claude Code's native session JSONL (trying worktree_path then cwd) and recover model/turns/activity."""
+    if not session_uuid or session_uuid == "N/A":
+        return {}
+    if claude_projects_dir:
+        projects_root = claude_projects_dir
+    else:
+        cfg_dir = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or "~/.claude")
+        projects_root = os.path.join(cfg_dir, "projects")
+    if not os.path.isdir(projects_root):
+        return {}
+
     bases: list[str] = []
     for base in (worktree_path, cwd):
         if not base:
@@ -250,353 +146,49 @@ def find_claude_transcript_path(
         for variant in (os.path.abspath(base), os.path.realpath(base)):
             if variant not in bases:
                 bases.append(variant)
-    for base in bases:
-        cand = projects_root / _encode_claude_project_dir(base) / f"{session_id}.jsonl"
-        if cand.is_file():
-            return cand
-    return None
 
-
-def _parse_transcript_usage_records(transcript_path: str | os.PathLike) -> tuple[dict, int, list[str], dict[str, int]]:
-    """Parse transcript JSONL, deduping assistant usage by (message.id, requestId) or entry uuid keeping max token score."""
-    model = None
-    num_turns = 0
-    last_activity = None
-    dedup_by_key: dict[tuple[str, ...], tuple[int, dict[str, int], str | None]] = {}
-    anon_records: list[tuple[dict[str, int], str | None]] = []
-
-    with open(transcript_path, "r", encoding="utf-8", errors="replace") as stream:
-        for raw_line in stream:
-            entry = parse_stream_event(raw_line)
-            if not entry:
-                continue
-            etype = entry.get("type")
-            if etype == "cost-state":
-                mu = entry.get("modelUsage")
-                if isinstance(mu, dict) and mu:
-                    cand_model = next(iter(mu.keys()))
-                    if cand_model and cand_model != "<synthetic>":
-                        model = cand_model
-            elif etype == "assistant":
-                num_turns += 1
-                msg = entry.get("message")
-                msg_model, msg_act, _ = _extract_activity_from_assistant_message(msg)
-                if msg_model and msg_model != "<synthetic>":
-                    model = msg_model
-                elif msg_model and model is None:
-                    model = msg_model
-                last_activity = msg_act or last_activity
-                if not isinstance(msg, dict) or msg_model == "<synthetic>":
-                    continue
-                u = msg.get("usage")
-                if not isinstance(u, dict):
-                    continue
-                vals = {
-                    "inputTokens": _nonneg_int(u.get("input_tokens")),
-                    "outputTokens": _nonneg_int(u.get("output_tokens")),
-                    "cacheReadTokens": _nonneg_int(u.get("cache_read_input_tokens")),
-                    "cacheCreationTokens": _extract_cache_creation_tokens(u),
-                }
-                score = sum(vals.values())
-                if score <= 0:
-                    continue
-                msg_id = str(msg.get("id") or "").strip()
-                req_id = str(entry.get("requestId") or entry.get("request_id") or "").strip()
-                entry_uuid = str(entry.get("uuid") or "").strip()
-                if msg_id or req_id:
-                    key: tuple[str, ...] = ("call", msg_id, req_id)
-                elif entry_uuid:
-                    key = ("uuid", entry_uuid)
-                else:
-                    anon_records.append((vals, msg_model))
-                    continue
-                prev = dedup_by_key.get(key)
-                if prev is None or score >= prev[0]:
-                    dedup_by_key[key] = (score, vals, msg_model)
-
-    usage_totals = {
-        "inputTokens": 0,
-        "outputTokens": 0,
-        "cacheReadTokens": 0,
-        "cacheCreationTokens": 0,
-    }
-    models: list[str] = []
-    seen_models: set[str] = set()
-
-    for _, vals, rec_model in dedup_by_key.values():
-        for k, v in vals.items():
-            usage_totals[k] += v
-        if rec_model and rec_model not in seen_models:
-            seen_models.add(rec_model)
-            models.append(rec_model)
-    for vals, rec_model in anon_records:
-        for k, v in vals.items():
-            usage_totals[k] += v
-        if rec_model and rec_model not in seen_models:
-            seen_models.add(rec_model)
-            models.append(rec_model)
-
-    usage_records = len(dedup_by_key) + len(anon_records)
-    return {
-        "model": model,
-        "num_turns": num_turns,
-        "last_activity": last_activity,
-    }, usage_records, models, usage_totals
-
-
-def inspect_claude_transcript_usage(
-    session_id: str | None,
-    cwd: str | None,
-    worktree_path: str | None = None,
-    claude_config_dir: str | os.PathLike | None = None,
-    ephemeral: bool = False,
-) -> dict:
-    """Inspect transcript JSONL usage & Vibe Usage discoverability without modifying any state."""
-    config_dir = resolve_claude_config_dir(claude_config_dir)
-    discoverable, disc_reason = is_vibe_usage_discoverable_claude_root(config_dir)
-    empty_usage = {
-        "inputTokens": 0,
-        "outputTokens": 0,
-        "cacheReadTokens": 0,
-        "cacheCreationTokens": 0,
-    }
-    if ephemeral:
-        return {
-            "claudeConfigDir": str(config_dir),
-            "vibeUsageDiscoverable": discoverable,
-            "discoverabilityReason": disc_reason,
-            "ephemeral": True,
-            "transcriptPath": None,
-            "exists": False,
-            "usageRecords": 0,
-            "models": [],
-            "usage": empty_usage,
-            "trackable": False,
-            "reason": "ephemeral_no_session_persistence",
-        }
-
-    transcript_path = find_claude_transcript_path(
-        session_id, cwd, worktree_path=worktree_path, claude_config_dir=config_dir
+    transcript_path = next(
+        (
+            cand
+            for base in bases
+            for cand in (os.path.join(projects_root, _encode_claude_project_dir(base), f"{session_uuid}.jsonl"),)
+            if os.path.isfile(cand)
+        ),
+        None,
     )
-    exists = bool(transcript_path and transcript_path.is_file())
-    if not exists:
-        return {
-            "claudeConfigDir": str(config_dir),
-            "vibeUsageDiscoverable": discoverable,
-            "discoverabilityReason": disc_reason,
-            "ephemeral": False,
-            "transcriptPath": str(transcript_path) if transcript_path else None,
-            "exists": False,
-            "usageRecords": 0,
-            "models": [],
-            "usage": empty_usage,
-            "trackable": False,
-            "reason": "transcript_not_found",
-        }
-
-    try:
-        _, usage_records, models, usage_totals = _parse_transcript_usage_records(transcript_path)
-    except (OSError, ValueError):
-        return {
-            "claudeConfigDir": str(config_dir),
-            "vibeUsageDiscoverable": discoverable,
-            "discoverabilityReason": disc_reason,
-            "ephemeral": False,
-            "transcriptPath": str(transcript_path),
-            "exists": True,
-            "usageRecords": 0,
-            "models": [],
-            "usage": empty_usage,
-            "trackable": False,
-            "reason": "transcript_unreadable",
-        }
-
-    if usage_records == 0:
-        trackable, reason = False, "no_trackable_usage_records"
-    elif not discoverable:
-        trackable, reason = False, disc_reason
-    else:
-        trackable, reason = True, "ok"
-
-    return {
-        "claudeConfigDir": str(config_dir),
-        "vibeUsageDiscoverable": discoverable,
-        "discoverabilityReason": disc_reason,
-        "ephemeral": False,
-        "transcriptPath": str(transcript_path),
-        "exists": True,
-        "usageRecords": usage_records,
-        "models": models,
-        "usage": usage_totals,
-        "trackable": trackable,
-        "reason": reason,
-    }
-
-
-def _parse_iso_timestamp(value) -> float | None:
-    if not value or not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    m = re.match(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\.(\d+)(.*)$", text)
-    if m:
-        frac = (m.group(2) + "000000")[:6]
-        text = f"{m.group(1)}.{frac}{m.group(3)}"
-    try:
-        dt = datetime.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    else:
-        dt = dt.astimezone(datetime.timezone.utc)
-    return dt.timestamp()
-
-
-def inspect_vibe_usage_status(vibe_usage_dir: str | os.PathLike | None = None) -> dict:
-    """Strictly READ-ONLY inspection of Vibe Usage local state/sync-history."""
-    raw = str(vibe_usage_dir).strip() if vibe_usage_dir is not None else ""
-    if not raw:
-        raw = os.environ.get("VIBE_USAGE_DIR", "").strip() or os.environ.get("VIBE_USAGE_STATE_DIR", "").strip()
-    root = Path(os.path.expanduser(raw)) if raw else (Path.home() / ".vibe-usage")
-
-    default_resp = {
-        "detected": False,
-        "stateExists": False,
-        "syncHistoryExists": False,
-        "lastSyncAt": None,
-        "lastSyncResult": None,
-        "claudeCodeBuckets": 0,
-        "claudeCodeSessions": 0,
-    }
-    if not root.is_dir():
-        return default_resp
-
-    state_path = root / "state.json"
-    sync_path = root / "sync-history.json"
-    state_exists = state_path.is_file()
-    sync_exists = sync_path.is_file()
-    if not state_exists and not sync_exists:
-        return default_resp
-
-    state_valid = False
-    claude_buckets = 0
-    claude_sessions = 0
-    if state_exists:
-        try:
-            state_data = json.loads(state_path.read_text(encoding="utf-8"))
-            if isinstance(state_data, dict):
-                state_valid = True
-                buckets = state_data.get("buckets")
-                if isinstance(buckets, dict):
-                    claude_buckets = sum(
-                        1 for k, v in buckets.items()
-                        if str(k).startswith(("claude-code|", "claude_code|"))
-                        or (isinstance(v, dict) and v.get("source") in ("claude-code", "claude_code"))
-                    )
-                sessions_map = state_data.get("sessions")
-                if isinstance(sessions_map, dict):
-                    claude_sessions = sum(
-                        1 for k, v in sessions_map.items()
-                        if str(k).startswith(("claude-code|", "claude_code|"))
-                        or (isinstance(v, dict) and v.get("source") in ("claude-code", "claude_code"))
-                    )
-        except (OSError, ValueError, TypeError):
-            state_valid = False
-
-    sync_valid = False
-    last_sync_at = None
-    last_sync_result = None
-    if sync_exists:
-        try:
-            sync_data = json.loads(sync_path.read_text(encoding="utf-8"))
-            entries = None
-            if isinstance(sync_data, dict) and isinstance(sync_data.get("entries"), list):
-                entries = sync_data["entries"]
-                sync_valid = True
-            elif isinstance(sync_data, list):
-                entries = sync_data
-                sync_valid = True
-            if entries:
-                dict_entries = [e for e in entries if isinstance(e, dict)]
-                if dict_entries:
-                    def _sync_sort_key(item: tuple[int, dict]) -> tuple[int, float, int]:
-                        idx, entry = item
-                        ts_val = entry.get("endedAt") or entry.get("startedAt") or ""
-                        parsed = _parse_iso_timestamp(ts_val)
-                        return (1, parsed, idx) if parsed is not None else (0, 0.0, idx)
-
-                    _, latest = max(enumerate(dict_entries), key=_sync_sort_key)
-                    last_sync_at = latest.get("endedAt") or latest.get("startedAt")
-                    last_sync_result = latest.get("result")
-        except (OSError, ValueError, TypeError):
-            sync_valid = False
-
-    detected = bool((state_exists and state_valid) or (sync_exists and sync_valid))
-    return {
-        "detected": detected,
-        "stateExists": state_exists,
-        "syncHistoryExists": sync_exists,
-        "lastSyncAt": last_sync_at,
-        "lastSyncResult": last_sync_result,
-        "claudeCodeBuckets": claude_buckets,
-        "claudeCodeSessions": claude_sessions,
-    }
-
-
-def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: str | None = None) -> dict:
-    """Inspect Claude Code's native session JSONL on timeout/crash to recover model, turns, and last activity."""
-    if not session_uuid:
-        return {}
-    projects_root = claude_projects_dir or str(resolve_claude_config_dir() / "projects")
-    if not os.path.isdir(projects_root):
-        return {}
-
-    candidates = []
-    for path_variant in (os.path.abspath(cwd), os.path.realpath(cwd)):
-        cand = os.path.join(projects_root, _encode_claude_project_dir(path_variant), f"{session_uuid}.jsonl")
-        if cand not in candidates:
-            candidates.append(cand)
-
-    transcript_path = next((p for p in candidates if os.path.isfile(p)), None)
     if not transcript_path:
         return {}
 
+    model, num_turns, last_activity = None, 0, None
     try:
-        meta, _, _, usage_camel = _parse_transcript_usage_records(transcript_path)
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as stream:
+            for raw_line in stream:
+                entry = parse_stream_event(raw_line)
+                if not entry:
+                    continue
+                etype = entry.get("type")
+                if etype == "cost-state":
+                    mu = entry.get("modelUsage")
+                    if isinstance(mu, dict) and mu:
+                        cand_model = next(iter(mu.keys()))
+                        if cand_model and cand_model != "<synthetic>":
+                            model = cand_model
+                elif etype == "assistant":
+                    num_turns += 1
+                    msg_model, msg_act, _ = _extract_activity_from_assistant_message(entry.get("message"))
+                    if msg_model and (msg_model != "<synthetic>" or model is None):
+                        model = msg_model
+                    last_activity = msg_act or last_activity
     except (OSError, ValueError):
         return {"exists": True, "transcript_path": transcript_path}
 
     return {
         "exists": True,
         "transcript_path": transcript_path,
-        "model": meta["model"],
-        "num_turns": meta["num_turns"],
-        "last_activity": meta["last_activity"],
-        "usage": {
-            "input_tokens": usage_camel["inputTokens"],
-            "output_tokens": usage_camel["outputTokens"],
-            "cache_read_input_tokens": usage_camel["cacheReadTokens"],
-            "cache_creation_input_tokens": usage_camel["cacheCreationTokens"],
-        },
+        "model": model,
+        "num_turns": num_turns,
+        "last_activity": last_activity,
     }
-
-
-def recover_transcript_with_worktree(
-    target_cwd: str, session_uuid: str, worktree_path: str | None = None, *, recover_fn=None
-) -> dict:
-    """Recover session transcript preferring `worktree_path` when present, falling back to `target_cwd`."""
-    if not session_uuid:
-        return {}
-    probe = recover_session_telemetry if recover_fn is None else recover_fn
-    if worktree_path:
-        rec = probe(worktree_path, session_uuid)
-        if rec:
-            return rec
-    return probe(target_cwd, session_uuid)
 
 
 def extract_actual_model(payload: dict, fallback_model: str) -> str:
@@ -677,7 +269,7 @@ def format_delivery_report(text: str, max_lines: int | None = None, max_chars: i
     filtered_lines = [
         line
         for line in cleaned.splitlines()
-        if not (line.startswith(("[claude-code:", "auth:", "crouter:")))
+        if not line.startswith(("[claude-code:", "auth:", "crouter:"))
     ]
     if not filtered_lines:
         return "Subagent completed the task with no text output."
@@ -713,13 +305,14 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
     max_output_chars = outcome["max_output_chars"]
     last_activity = outcome["last_activity"]
     error_blob = outcome["error_blob"]
-    error_info = outcome.get("error_info")
-    if not success and error_info is None:
-        error_info = classify_error(error_blob)
-    usage = outcome.get("usage") or (outcome.get("metrics") or {}).get("usage")
-    usage_tracking = outcome.get("usage_tracking")
 
-    resolved_model = requested_model if (actual_model == "<synthetic>" and requested_model) else actual_model
+    if actual_model == "<synthetic>":
+        fallback_label = requested_model or outcome.get("prior_model") or eff_provider or "default"
+        resolved_model = fallback_label
+        display_model = f"{fallback_label} (upstream error)"
+    else:
+        resolved_model = actual_model
+        display_model = actual_model
     free_or_local = is_free_or_local_model(resolved_model, eff_provider)
 
     if json_output:
@@ -742,9 +335,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
                 "source": outcome["route_source"],
                 "backend": outcome["eff_backend"],
                 "provider": eff_provider,
-                "requestedModel": requested_model,
                 "model": resolved_model,
-                "actualModel": actual_model,
                 "strictMcp": outcome["eff_strict_mcp"],
                 "chrome": outcome["chrome"],
             },
@@ -754,9 +345,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
                 "turns": num_turns,
                 "costUsd": None if free_or_local else cost,
                 "isFreeOrLocal": free_or_local,
-                "usage": usage,
             },
-            "usageTracking": usage_tracking,
             "git": {
                 "summary": git_summary,
                 "files": [{"status": sc, "path": p} for sc, p in git_files],
@@ -764,9 +353,6 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
             "report": format_delivery_report(result_text, max_chars=max_output_chars) if success else "",
             "lastActivity": last_activity,
             "error": None if success else truncate_error(error_blob),
-            "errorCategory": None if success else (error_info.get("category") if error_info else None),
-            "retryable": None if success else (error_info.get("retryable") if error_info else None),
-            "errorHint": None if success else (error_info.get("hint") if error_info else None),
         }
         return json.dumps(envelope, indent=2, ensure_ascii=False)
 
@@ -775,24 +361,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
     session_str = f" Session {session_label} |" if session_label else ""
     metrics_str = format_metrics(payload, elapsed_sec, actual_model=resolved_model, provider=eff_provider, recovered_turns=effective_turns)
     metrics_suffix = f" | {metrics_str}" if metrics_str else ""
-    if actual_model == "<synthetic>" and requested_model:
-        display_model = f"{requested_model} (upstream error)"
-    else:
-        display_model = actual_model
     lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{display_model}`{metrics_suffix}"]
-
-    if isinstance(usage, dict):
-        tok_in = int(usage.get("inputTokens") or usage.get("input_tokens") or 0)
-        tok_out = int(usage.get("outputTokens") or usage.get("output_tokens") or 0)
-        tok_cr = int(usage.get("cacheReadTokens") or usage.get("cache_read_input_tokens") or 0)
-        tok_cc = int(usage.get("cacheCreationTokens") or usage.get("cache_creation_input_tokens") or 0)
-        if tok_in or tok_out or tok_cr or tok_cc:
-            lines.append(f"**Tokens:** in={tok_in}, out={tok_out}, cache_read={tok_cr}, cache_create={tok_cc}")
-
-    if isinstance(usage_tracking, dict):
-        trackable = bool(usage_tracking.get("trackable"))
-        reason = usage_tracking.get("reason") or ("ok" if trackable else "unknown")
-        lines.append(f"**Usage Tracking:** {'trackable' if trackable else 'untracked'} ({reason})")
 
     if worktree_path:
         branch_part = f" (branch: `{worktree_branch}`)" if worktree_branch else ""
@@ -812,11 +381,6 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
         if numeric_id:
             cwd_hint = f"-C {shlex.quote(target_cwd)} " if target_cwd != os.path.realpath(os.getcwd()) else ""
             lines.append(f"**Resume:** `claude-subagent send {numeric_id} {cwd_hint}\"Continue from where you stopped.\"`")
-        if error_info:
-            lines.append(
-                f"**Error Category:** `{error_info['category']}` "
-                f"(retryable: {'yes' if error_info.get('retryable') else 'no'}) — {error_info.get('hint', '')}"
-            )
         lines.append("**Error (Actionable Details):**")
         lines.append(truncate_error(error_blob))
     else:
@@ -824,63 +388,3 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
         lines.append(format_delivery_report(result_text, max_chars=max_output_chars))
 
     return "\n".join(lines)
-
-
-def classify_error(error_text: str, exit_code: int | None = None, timed_out: bool = False, interrupted: bool = False) -> dict:
-    raw = error_text or ""
-    msg = raw.lower()
-    explicit_timeout = bool(
-        timed_out
-        or "timed out" in msg
-        or re.search(r"\b(?:request|gateway|read|connect|execution)\s+timeout\b", msg)
-    )
-    if explicit_timeout:
-        if "first-content" in msg or "response timed out" in msg or "processsession stalled" in msg:
-            return {"category": "transient_upstream", "retryable": True, "hint": "Transient upstream stall/timeout; retry."}
-        return {"category": "timeout", "retryable": True, "hint": "Execution timed out; increase --timeout or retry."}
-    if interrupted or (exit_code is not None and exit_code < 0):
-        return {"category": "interrupted", "retryable": True, "hint": "Run was interrupted; resume or retry."}
-    if "is not a valid model id" in msg or "model not found" in msg:
-        return {"category": "invalid_model", "retryable": False, "hint": "Check -m/--model ID and provider configuration."}
-    if (
-        re.search(r"\b429\b", msg)
-        or "rate limit" in msg
-        or "resource_exhausted" in msg
-        or "exhausted your capacity" in msg
-        or "quota will reset" in msg
-    ):
-        reset_match = re.search(
-            r"(?:quota\s+will\s+)?reset\s+(after|in|at)\s+([^\n.;]+)",
-            raw,
-            re.IGNORECASE,
-        )
-        if reset_match:
-            prep = reset_match.group(1).lower()
-            window = reset_match.group(2).strip().rstrip(".,;:")
-            return {
-                "category": "rate_limited",
-                "retryable": True,
-                "hint": f"Rate/capacity limit exhausted (resets {prep} {window}); retry after reset or switch model/provider.",
-            }
-        return {"category": "rate_limited", "retryable": True, "hint": "Rate limited; back off and retry."}
-    if (
-        re.search(r"\b(?:401|403)\b", msg)
-        or "key limit exceeded" in msg
-        or re.search(r"\bunauthorized\b", msg)
-        or "insufficient quota" in msg
-        or "insufficient credit" in msg
-    ):
-        return {"category": "auth_or_quota", "retryable": False, "hint": "Verify credentials, API key limits, or account quota."}
-    if (
-        re.search(r"\b(?:502|503|504)\b", msg)
-        or "processsession stalled" in msg
-        or "no verified outcome" in msg
-        or "connection reset" in msg
-        or re.search(r"\beof\b", msg)
-    ):
-        return {"category": "transient_upstream", "retryable": True, "hint": "Transient upstream error; retry."}
-    if "admission" in msg and "reject" in msg:
-        return {"category": "admission_rejected", "retryable": True, "hint": "Session admission rejected; retry after active round completes."}
-    if re.search(r"\btimeout\b", msg):
-        return {"category": "timeout", "retryable": True, "hint": "Execution timed out; increase --timeout or retry."}
-    return {"category": "unknown", "retryable": False, "hint": "Inspect stderr/transcript for details."}

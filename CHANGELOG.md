@@ -5,14 +5,17 @@ All notable changes to `claude-subagent` are documented in this file.
 ## [0.4.0] - 2026-12-19
 
 ### Added
-- **Session observability & management**: added `ps --status <status> --limit <N> --sort recent|id` filtering/sorting, `sessions reconcile` / `claude-subagent reconcile [--all]` for safe dead-PID cleanup, and `claude-subagent stats [--all] [--days N]` aggregating status/model/provider/error breakdowns, turns, cost, and token telemetry.
-- **Structured error classification & hints**: added `classify_error` categories (`transient_upstream`, `rate_limited`, `auth_or_quota`, `invalid_model`, `timeout`, `interrupted`, `admission_rejected`) with actionable retryability & reset-window hints, head+tail `truncate_error` formatting, and `<synthetic>` upstream error preservation (`requested_model` / `actual_model`).
-- **Claude Code & Vibe Usage tracking readiness**: added read-only transcript inspection (`inspect_claude_transcript_usage`) and Vibe Usage local state inspection (`inspect_vibe_usage_status`) surfaced in `doctor`, `show`, and run `--json` envelopes (`usageTracking`, `metrics.usage`), plus token usage recovery in `recover_session_telemetry` and `StreamStateTracker`.
+- **Session filtering, sorting & stale-PID cleanup**: added `ps --status <status> --limit <N> --sort recent|id --prune` and `claude-subagent sessions prune [--all]` to list recent sessions cleanly and mark dead-PID `running` entries as `interrupted` under registry locks while preserving live process groups and PID-less starting rounds.
+- **Head+tail error formatting & `<synthetic>` model protection**: `truncate_error` now preserves both leading error headers and tail details; `<synthetic>` upstream error payloads no longer overwrite real session `model` entries and render as `<model> (upstream error)`.
+
+### Changed
+- **De-bloated native architecture**: preserved native Claude Code `--session-id` transcript persistence by default (unless `--ephemeral`), removed redundant registry/telemetry duplication, unified leading-flag dispatch and single-pass `show|stop|rm` handlers, and eliminated duplicate `find_crouter()`, `list_git_worktrees()`, and `ps` registry scans.
 
 ### Fixed
-- **Leading-flag subcommand dispatch**: `_extract_leading_verb` now walks past all registered `build_parser()` flags (`-C`, `--provider`, `-m`, `--json`, `-w`, etc.) before dispatching verbs (`send`, `fork`, `ps`, `show`, `stop`, `rm`, `doctor`, `stats`, `reconcile`), preventing accidental new LLM runs when flags precede a verb.
-- **Target verb strictness & `--help`**: `show|stop|rm|close --help` now prints usage and exits `0`, while unknown flags on target verbs fail fast consistently.
-- **Interrupted resume & timestamp parity**: clearing stale `exit_code`/`cost_usd`/`elapsed_sec` on resumed turns, recording negative POSIX signal exits and partial stream usage on interruption, recovering deleted worktree transcripts, and normalizing fractional ISO timestamps on Python 3.9+.
+- **Require terminal `result` event**: incomplete streams that exit `0` without a final `result` payload now fail cleanly instead of reporting `SUCCESS`, and `--raw-json` propagates error exit codes.
+- **Leading-flag subcommand dispatch**: `_extract_leading_verb` walks past registered `build_parser()` flags (`-C`, `--provider`, `-m`, `--json`, `-w`, etc.) before dispatching verbs (`send`, `fork`, `ps`, `show`, `stop`, `rm`, `doctor`), preventing accidental LLM runs when flags precede a verb.
+- **Target verb strictness & `--help`**: `show|stop|rm|close --help` prints usage and exits `0`, while unknown flags fail fast.
+- **Interrupted runs & deleted-worktree transcripts**: negative POSIX signal returncodes are recorded as `interrupted`, `update_session_pid` returns a `bool` with non-fatal stderr warning on failure, `recover_session_telemetry` falls back from `worktree_path` to `cwd`, and `_parse_session_timestamp` normalizes fractional ISO timestamps on Python 3.9+.
 
 ## [0.3.3] - 2026-12-02
 

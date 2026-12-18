@@ -29,12 +29,10 @@ def build_parser() -> argparse.ArgumentParser:
             "  claude-subagent --readonly \"<task>\"             Spawn a read-only scout/reviewer\n"
             "  claude-subagent send <id> \"<message>\"           Continue session #id in target workspace\n"
             "  claude-subagent fork <id> \"<message>\"           Branch session #id into a new #id\n"
-            "  claude-subagent ps [--all] [--status S]        List sessions in workspace (or across all)\n"
-            "  claude-subagent stats [--all] [--days N]         Summarize session health, usage & failures\n"
-            "  claude-subagent reconcile [--all] [--json]       Reconcile stale dead-PID running sessions\n"
+            "  claude-subagent ps [--all] [--status S] [--prune] List or prune workspace sessions\n"
             "  claude-subagent show|stop|rm <id>                Inspect, stop, or remove session #id\n"
             "  claude-subagent models [--json]                  List saved default, native aliases & crouter models\n"
-            "  claude-subagent doctor [--json]                  Check config, binaries, sessions & usage tracking\n"
+            "  claude-subagent doctor [--json]                  Check config, binaries & workspace sessions\n"
             "  claude-subagent setup | config | sessions"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,

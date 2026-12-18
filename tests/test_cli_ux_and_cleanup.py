@@ -1,0 +1,270 @@
+"""Focused offline tests for lean CLI UX, cleanup, and lifecycle safeguards."""
+from __future__ import annotations
+
+import datetime
+import io
+import json
+import os
+import shutil
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from support import (
+    PARENT_ENV_KEYS,
+    create_exec_capable_tempdir,
+    make_fake_exec,
+    run_cli_subprocess,
+    temp_environ,
+)
+
+from claude_subagent import cli, sessions, subcommands, telemetry
+
+
+class CliUxAndCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = create_exec_capable_tempdir()
+        self.fake_home = os.path.join(self.tmp_dir, "home")
+        self.ws_dir = os.path.join(self.tmp_dir, "workspace")
+        os.makedirs(self.fake_home, exist_ok=True)
+        os.makedirs(self.ws_dir, exist_ok=True)
+        self.state_dir = os.path.join(self.tmp_dir, "state")
+        self.config_path = os.path.join(self.tmp_dir, "config", "config.json")
+        self._orig_env = {k: os.environ.get(k) for k in (
+            "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SUBAGENT_STATE_DIR", "CLAUDE_SUBAGENT_CONFIG", *PARENT_ENV_KEYS
+        )}
+        for k in PARENT_ENV_KEYS:
+            os.environ.pop(k, None)
+        os.environ.update(HOME=self.fake_home, CLAUDE_SUBAGENT_STATE_DIR=self.state_dir, CLAUDE_SUBAGENT_CONFIG=self.config_path)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    def tearDown(self):
+        for k, prev in self._orig_env.items():
+            if prev is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = prev
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _clean_cli_env(self, **extra) -> dict:
+        env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV_KEYS}
+        env.update(HOME=self.fake_home, CLAUDE_SUBAGENT_NO_CROUTER="1", CLAUDE_SUBAGENT_CONFIG=self.config_path, CLAUDE_SUBAGENT_STATE_DIR=self.state_dir)
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env.update(extra)
+        return env
+
+    def test_truncate_error_head_tail_and_synthetic_model_preservation(self):
+        raw = "\n".join(["[claude-code: init]", "auth: ok", "\x1b[31mHeader 1\x1b[0m"] + [f"Line {i}" for i in range(2, 18)] + ["Tail A", "Tail B"])
+        out = telemetry.truncate_error(raw, max_lines=7, head_lines=2)
+        self.assertIn("Header 1", out)
+        self.assertIn("lines omitted", out)
+        self.assertIn("Tail B", out)
+        self.assertNotIn("claude-code:", out)
+        self.assertEqual(telemetry.truncate_error(" \n[claude-code: x]\n"), "(no error output recorded)")
+
+        sid = "aaaaaaaa-1111-2222-3333-444444444444"
+        num_id, _ = sessions.register_running_session(self.ws_dir, sid, "Prompt", "sonnet", run_token="t1", requested_model="sonnet")
+        self.assertEqual(num_id, 1)
+        self.assertTrue(sessions.update_session_pid(self.ws_dir, 1, 4242, run_token="t1"))
+        self.assertFalse(sessions.update_session_pid(self.ws_dir, 1, 0, run_token="t1"))
+        self.assertFalse(sessions.update_session_pid(self.ws_dir, 1, 4243, run_token="wrong"))
+
+        sessions.finalize_session(self.ws_dir, sid, "Prompt", "<synthetic>", status="failed", existing_id=1, run_token="t1", requested_model="sonnet")
+        self.assertEqual(sessions.resolve_session_entry(self.ws_dir, "1")["model"], "sonnet")
+        self.assertFalse(sessions.update_session_pid(self.ws_dir, 1, 4244))
+
+        fake_fail = make_fake_exec(
+            self.tmp_dir, "claude_fail",
+            "#!/bin/sh\nprintf '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"duration_ms\":50,\"num_turns\":1,\"session_id\":\"dddddddd-1111-2222-3333-444444444444\",\"modelUsage\":{\"<synthetic>\":{\"inputTokens\":0}},\"result\":\"429 upstream error\"}\\n'\nexit 1\n",
+        )
+        txt_proc = run_cli_subprocess(["--allow-unconfigured", "-C", self.ws_dir, "-m", "sonnet", "-q", "Fail"], env=self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_fail), check=False)
+        self.assertEqual(txt_proc.returncode, 1)
+        self.assertIn("sonnet (upstream error)", txt_proc.stdout)
+
+    def test_ps_filtering_prune_help_and_strict_target_verbs(self):
+        ws_a, ws_b = os.path.join(self.tmp_dir, "ws_a"), os.path.join(self.tmp_dir, "ws_b")
+        os.makedirs(ws_a)
+        os.makedirs(ws_b)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        ts = lambda m: (now_utc - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        sessions.save_registry(ws_a, {"cwd": os.path.realpath(ws_a), "sessions": [
+            {"id": 1, "session_id": "s-old", "title": "Old", "status": "completed", "model": "m1", "turns": 2, "updated_at": ts(60)},
+            {"id": 2, "session_id": "s-dead", "title": "Dead", "status": "running", "pid": 999999, "model": "m2", "turns": 1, "updated_at": ts(20)},
+            {"id": 3, "session_id": "s-start", "title": "Starting", "status": "running", "pid": None, "model": "m2", "turns": 1, "updated_at": ts(15)},
+        ]})
+        sessions.save_registry(ws_b, {"cwd": os.path.realpath(ws_b), "sessions": [
+            {"id": 1, "session_id": "s-live", "title": "Live", "status": "running", "pid": os.getpid(), "model": "m3", "turns": 3, "updated_at": ts(5)},
+            {"id": 2, "session_id": "s-fail", "title": "Fail", "status": "failed", "model": "m3", "turns": 1, "updated_at": ts(10)},
+        ]})
+
+        with patch.object(sessions, "_is_pid_alive", side_effect=lambda p: p == os.getpid()), \
+                patch.object(sessions, "_pgid_alive", side_effect=lambda p: p == os.getpid()):
+            self.assertEqual([s["session_id"] for s in sessions.list_all_sessions(sort_by="recent", limit=2)], ["s-live", "s-fail"])
+            self.assertEqual([s["session_id"] for s in sessions.list_all_sessions(status="failed")], ["s-fail"])
+
+            pruned = sessions.prune_stale_sessions(all_workspaces=True)
+            self.assertEqual((pruned["checked"], pruned["pruned"], pruned["live"], pruned["untracked"]), (3, 1, 1, 1))
+            self.assertEqual(sessions.resolve_session_entry(ws_a, "2")["status"], "interrupted")
+            self.assertIsNone(sessions.resolve_session_entry(ws_a, "2")["pid"])
+            self.assertEqual(sessions.resolve_session_entry(ws_a, "3")["status"], "running")
+            self.assertEqual(sessions.resolve_session_entry(ws_b, "1")["status"], "running")
+
+        env = self._clean_cli_env()
+        self.assertEqual(len(json.loads(run_cli_subprocess(["ps", "-C", ws_b, "--status", "FAILED", "--json"], env=env).stdout)["sessions"]), 1)
+        self.assertIn("No matching subagent sessions (0/2 shown)", run_cli_subprocess(["ps", "-C", ws_b, "--status", "stopped"], env=env).stdout)
+        self.assertNotEqual(run_cli_subprocess(["ps", "-C", ws_b, "--status", "bogus"], env=env, check=False).returncode, 0)
+        self.assertNotEqual(run_cli_subprocess(["ps", "-C", ws_b, "--limit", "-1"], env=env, check=False).returncode, 0)
+
+        for verb in ("show", "stop", "rm", "close"):
+            hp = run_cli_subprocess([verb, "--help"], env=env)
+            self.assertEqual(hp.returncode, 0)
+            self.assertIn(f"claude-subagent {verb}", hp.stdout)
+        self.assertIn("unrecognized arguments: --bogus", run_cli_subprocess(["show", "1", "-C", ws_a, "--bogus"], env=env, check=False).stderr)
+
+        with patch.object(cli, "get_sessions_data", side_effect=AssertionError("duplicate scan!")):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(subcommands.handle_sessions(["show", "1", "-C", ws_a, "--json"]), 0)
+            self.assertEqual(json.loads(buf.getvalue())["session"]["session_id"], "s-old")
+
+        # ps --prune and sessions prune CLI smoke
+        sessions.save_registry(ws_a, {"cwd": os.path.realpath(ws_a), "sessions": [
+            {"id": 1, "session_id": "s-dead2", "title": "Dead2", "status": "running", "pid": 999999, "model": "m1", "turns": 1},
+        ]})
+        ps_prune = run_cli_subprocess(["ps", "-C", ws_a, "--prune", "--json"], env=env)
+        self.assertEqual(json.loads(ps_prune.stdout)["sessions"][0]["status"], "interrupted")
+        self.assertEqual(json.loads(run_cli_subprocess(["sessions", "prune", "-C", ws_a, "--json"], env=env).stdout)["pruned"], 0)
+
+    def test_leading_flag_dispatch_signal_exit_single_crouter_and_deleted_wt_fallback(self):
+        fake_claude = make_fake_exec(self.tmp_dir, "claude_sentinel", "#!/bin/sh\necho SHOULD_NOT_RUN >&2\nexit 99\n")
+        env = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_claude)
+        sid = "ffffffff-1111-2222-3333-444444444444"
+        sessions.save_registry(self.ws_dir, {
+            "cwd": os.path.realpath(self.ws_dir),
+            "sessions": [{"id": 1, "session_id": sid, "title": "Target", "status": "completed", "model": "sonnet", "turns": 1}],
+        })
+
+        send_data = json.loads(run_cli_subprocess(["-C", self.ws_dir, "--allow-unconfigured", "--provider", "claude", "send", "1", "--dry-run", "hi"], env=env).stdout)
+        self.assertEqual(send_data["sessionId"], sid)
+        self.assertIn("--resume", send_data["command"])
+        self.assertEqual(len(json.loads(run_cli_subprocess(["--json", "ps", "-C", self.ws_dir, "--limit", "5"], env=env).stdout)["sessions"]), 1)
+        self.assertIn("sessionsSummary", json.loads(run_cli_subprocess(["--json", "doctor", "-C", self.ws_dir], env=env).stdout))
+
+        bad_doc = run_cli_subprocess(["-C", self.ws_dir, "-q", "doctor"], env=env, check=False)
+        self.assertNotEqual(bad_doc.returncode, 0)
+        self.assertNotIn("SHOULD_NOT_RUN", bad_doc.stderr)
+
+        wt_data = json.loads(run_cli_subprocess(["--allow-unconfigured", "-C", self.ws_dir, "--dry-run", "-w", "fix bug"], env=env).stdout)
+        self.assertIn("--worktree", wt_data["command"])
+        self.assertIn("fix bug", wt_data["command"])
+        msg_data = json.loads(run_cli_subprocess(["--allow-unconfigured", "-C", self.ws_dir, "-m", "sonnet", "--dry-run", "explain ps"], env=env).stdout)
+        self.assertIn("explain ps", msg_data["command"])
+
+        # Negative POSIX signal -> interrupted, single find_crouter() call, PID warning on False
+        with patch.object(cli, "load_config", return_value=None), \
+                patch.object(cli, "find_crouter", return_value="") as fc_mock, \
+                patch.object(cli, "build_command", return_value=["never-executed"]), \
+                patch.object(cli, "get_git_head", return_value=None), \
+                patch.object(cli, "update_session_pid", return_value=False), \
+                patch.object(cli, "run_subprocess_streaming", side_effect=lambda cmd, cwd, timeout, on_line, on_start: (on_start(123), (-15, "", "Terminated"))[1]):
+            stderr_buf = io.StringIO()
+            with patch.object(sys, "stderr", stderr_buf):
+                rc, out = cli.execute_subagent("Turn", cwd=self.ws_dir, resume="1", model="sonnet", allow_unconfigured=True, quiet=False, json_output=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(fc_mock.call_count, 1)
+        self.assertEqual(json.loads(out)["status"], "interrupted")
+        self.assertIn("failed to persist PID 123", stderr_buf.getvalue())
+
+        # Deleted-worktree transcript fallback + Python 3.9 ISO timestamp normalization
+        deleted_wt = os.path.join(self.ws_dir, ".claude", "worktrees", "gone-wt")
+        proj_dir = Path(self.fake_home) / ".claude" / "projects" / telemetry._encode_claude_project_dir(os.path.abspath(deleted_wt))
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        (proj_dir / f"{sid}.jsonl").write_text(json.dumps({"type": "assistant", "message": {"model": "claude-sonnet-4-6", "content": [{"type": "text", "text": "Saved"}]}}) + "\n", encoding="utf-8")
+        rec = telemetry.recover_session_telemetry(self.ws_dir, sid, worktree_path=deleted_wt)
+        self.assertTrue(rec["exists"])
+        self.assertEqual(rec["model"], "claude-sonnet-4-6")
+
+        self.assertEqual(sessions._parse_session_timestamp("2026-12-18T12:00:00.5z").microsecond, 500000)
+        self.assertEqual(sessions._parse_session_timestamp("2026-12-18T12:00:00.123456789Z").microsecond, 123456)
+        self.assertIsNotNone(sessions._parse_session_timestamp("2026-12-18 12:00"))
+
+        # Single list_git_worktrees() call in resolve_git_outcome
+        from claude_subagent import git_inspection
+        wt_dir = os.path.join(self.ws_dir, "wt1")
+        os.makedirs(wt_dir, exist_ok=True)
+        with patch.object(git_inspection, "list_git_worktrees", return_value=[{"path": wt_dir, "branch": None}]) as lwt, \
+                patch.object(git_inspection, "get_git_changes", return_value=("", [])):
+            git_inspection.resolve_git_outcome(self.ws_dir, True, {"is_git_repo": True, "base_head": "abc", "active_prior_wt": None, "wt_base_head": "abc", "pre_worktrees": [], "pre_git_snap": None}, payload={"worktreePath": wt_dir})
+            self.assertEqual(lwt.call_count, 1)
+
+    def test_round2_ps_single_scan_resume_synthetic_json_errors_and_terminal_result(self):
+        sid = "eeeeeeee-1111-2222-3333-444444444444"
+        sessions.save_registry(self.ws_dir, {
+            "cwd": os.path.realpath(self.ws_dir),
+            "sessions": [{"id": 1, "session_id": sid, "title": "T1", "status": "completed", "model": "claude-sonnet-4-6", "turns": 1}],
+        })
+
+        # 1. Non-JSON ps scans registry/PIDs only once (no duplicate scan in subcommands.handle_sessions)
+        with patch.object(sessions, "get_sessions_data", wraps=sessions.get_sessions_data) as gsd, \
+                patch.object(sessions, "list_all_sessions", wraps=sessions.list_all_sessions) as las, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(subcommands.handle_sessions(["list", "-C", self.ws_dir]), 0)
+            self.assertEqual(subcommands.handle_sessions(["list", "--all", "-C", self.ws_dir]), 0)
+        self.assertEqual(gsd.call_count, 1)
+        self.assertEqual(las.call_count, 1)
+
+        # 2. Turn 2 resume with requested_model=None hitting <synthetic> preserves prior model
+        fake_syn = make_fake_exec(
+            self.tmp_dir, "claude_syn",
+            f"#!/bin/sh\nprintf '{{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"duration_ms\":10,\"num_turns\":1,\"session_id\":\"{sid}\",\"modelUsage\":{{\"<synthetic>\":{{\"inputTokens\":0}}}},\"result\":\"429 capacity\"}}\\n'\nexit 1\n",
+        )
+        env_syn = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_syn)
+        res_md = run_cli_subprocess(["send", "1", "--allow-unconfigured", "-C", self.ws_dir, "-q", "Turn 2"], env=env_syn, check=False)
+        self.assertEqual(res_md.returncode, 1)
+        self.assertIn("claude-sonnet-4-6 (upstream error)", res_md.stdout)
+        self.assertNotIn("<synthetic>", res_md.stdout)
+        self.assertEqual(sessions.resolve_session_entry(self.ws_dir, "1")["model"], "claude-sonnet-4-6")
+
+        res_json = run_cli_subprocess(["send", "1", "--allow-unconfigured", "-C", self.ws_dir, "--json", "-q", "Turn 3"], env=env_syn, check=False)
+        self.assertEqual(json.loads(res_json.stdout)["route"]["model"], "claude-sonnet-4-6")
+
+        # 3. --json errors for missing target / missing message on send & fork
+        for argv in (["--json", "send"], ["--json", "send", "1"], ["--json", "fork"], ["--json", "fork", "1"]):
+            err_proc = run_cli_subprocess(argv, env=env_syn, check=False)
+            self.assertEqual(err_proc.returncode, 1)
+            err_data = json.loads(err_proc.stdout)
+            self.assertFalse(err_data["ok"])
+            self.assertTrue(err_data["error"])
+
+        # 4. Require terminal result event (standard --json and --raw-json)
+        self.assertIsNone(cli.clean_output(json.dumps({"type": "system", "subtype": "init", "session_id": "pending"})))
+        self.assertIsNone(cli.clean_output(json.dumps({"type": "assistant", "result": "not final"})))
+        legacy = {"session_id": "legacy", "result": "done"}
+        self.assertEqual(cli.clean_output(json.dumps(legacy)), legacy)
+
+        fake_incomplete = make_fake_exec(
+            self.tmp_dir, "claude_inc",
+            "#!/bin/sh\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sid-inc\"}'\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Working\"}]}}'\n",
+        )
+        env_inc = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_incomplete)
+        inc_proc = run_cli_subprocess(["--allow-unconfigured", "--json", "-p", "Run"], cwd=self.ws_dir, env=env_inc, check=False)
+        self.assertEqual(inc_proc.returncode, 1)
+        inc_data = json.loads(inc_proc.stdout)
+        self.assertFalse(inc_data["ok"])
+        self.assertEqual(inc_data["status"], "failed")
+        self.assertIn("final result", inc_data["error"])
+
+        raw_proc = run_cli_subprocess(["--allow-unconfigured", "--ephemeral", "--raw-json", "-p", "Run"], cwd=self.ws_dir, env=env_inc, check=False)
+        self.assertEqual(raw_proc.returncode, 1)
+        self.assertIn("sid-inc", raw_proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

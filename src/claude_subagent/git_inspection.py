@@ -54,10 +54,10 @@ def list_git_worktrees(target_dir: str) -> list:
         return []
 
 
-def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
-    """Locate the active worktree (path, branch) created/used by `claude --worktree`."""
+def _detect_worktree_with_list(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
+    """Locate active worktree `(path, branch, post_worktrees)` created/used by `claude --worktree`."""
     if not worktree_arg:
-        return None, None
+        return None, None, None
 
     post_worktrees = list_git_worktrees(target_cwd)
     pre_paths = {w["path"] for w in pre_worktrees}
@@ -68,11 +68,11 @@ def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, pay
             if isinstance(val, str) and os.path.isdir(val):
                 abs_val = os.path.abspath(val)
                 branch = next((w.get("branch") for w in post_worktrees if w["path"] == abs_val), None)
-                return abs_val, branch
+                return abs_val, branch, post_worktrees
 
     added = [w for w in post_worktrees if w["path"] not in pre_paths]
     if len(added) == 1:
-        return added[0]["path"], added[0].get("branch")
+        return added[0]["path"], added[0].get("branch"), post_worktrees
 
     if isinstance(worktree_arg, str) and worktree_arg.strip().lower() not in ("true", "1"):
         name = worktree_arg.strip()
@@ -81,12 +81,18 @@ def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, pay
             base = os.path.basename(w["path"])
             branch = w.get("branch") or ""
             if base == name or branch == name or branch.endswith(f"/{name}") or branch == f"worktree-{name}":
-                return w["path"], branch
+                return w["path"], branch, post_worktrees
 
     if added:
-        return added[-1]["path"], added[-1].get("branch")
+        return added[-1]["path"], added[-1].get("branch"), post_worktrees
 
-    return None, None
+    return None, None, post_worktrees
+
+
+def detect_worktree_info(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
+    """Locate the active worktree (path, branch) created/used by `claude --worktree`."""
+    wt_path, wt_branch, _ = _detect_worktree_with_list(target_cwd, worktree_arg, pre_worktrees, payload)
+    return wt_path, wt_branch
 
 
 def _parse_shortstat(output: str) -> tuple:
@@ -200,17 +206,18 @@ def resolve_git_outcome(target_cwd: str, worktree_arg, baseline: dict, payload: 
     """Resolve post-run `(worktree_path, worktree_branch, git_inspect_dir, git_summary, git_files)`."""
     is_git_repo = baseline["is_git_repo"]
     active_prior_wt = baseline["active_prior_wt"]
-    new_wt_path, new_wt_branch = (
-        detect_worktree_info(target_cwd, worktree_arg, baseline["pre_worktrees"], payload)
+    new_wt_path, new_wt_branch, post_worktrees = (
+        _detect_worktree_with_list(target_cwd, worktree_arg, baseline["pre_worktrees"], payload)
         if is_git_repo
-        else (None, None)
+        else (None, None, None)
     )
     worktree_path = new_wt_path or active_prior_wt
     worktree_branch = new_wt_branch
     if worktree_path and not worktree_branch and is_git_repo:
         real_wt = os.path.realpath(worktree_path)
+        worktrees = post_worktrees if post_worktrees is not None else list_git_worktrees(target_cwd)
         worktree_branch = next(
-            (w.get("branch") for w in list_git_worktrees(target_cwd) if os.path.realpath(w["path"]) == real_wt),
+            (w.get("branch") for w in worktrees if os.path.realpath(w["path"]) == real_wt),
             None,
         )
 

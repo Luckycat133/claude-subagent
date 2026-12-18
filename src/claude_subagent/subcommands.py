@@ -10,27 +10,13 @@ from .cli_parser import DELEGATION_MODES, PERMISSION_MODES
 from .configuration import (
     NATIVE_CLAUDE_MODEL_ALIASES,
     build_config_payload,
-    format_crouter_provider_lines,
     format_discovery_report,
     format_route_summary,
     format_setup_required_message,
 )
-from .sessions import (
-    VALID_SESSION_STATUSES,
-    get_session_stats,
-    reconcile_stale_sessions,
-    summarize_workspace_sessions,
-    validate_session_status,
-)
-from .telemetry import (
-    classify_error,
-    inspect_claude_transcript_usage,
-    inspect_vibe_usage_status,
-    is_vibe_usage_discoverable_claude_root,
-    recover_session_telemetry,
-    recover_transcript_with_worktree,
-    resolve_claude_config_dir,
-)
+from .process_control import _is_valid_pid
+from .sessions import VALID_SESSION_STATUSES, prune_stale_sessions, validate_session_status
+from .telemetry import recover_session_telemetry
 
 
 def _parse_scenario_args(items: list, existing: dict | None = None) -> dict:
@@ -182,7 +168,10 @@ def handle_models(argv: list) -> int:
     cr = env_info["crouter"]
     if cr["installed"] and cr["providers"]:
         lines.append("- **Configured `crouter` Providers** (`--provider <p> [-m <model>]`):")
-        lines.extend(format_crouter_provider_lines(cr["providers"]))
+        lines.extend(
+            f"  - `{p['provider']}` ({p['status']}, auth={p['auth']}) → `{p['defaultModel']}`"
+            for p in cr["providers"]
+        )
     else:
         lines.append("- **crouter**: not installed or no providers configured")
     lines.extend(["", "Usage: `claude-subagent -m <model> \"<task>\"` or `claude-subagent --provider <p> -m <model> \"<task>\"`"])
@@ -204,17 +193,16 @@ def handle_doctor(argv: list) -> int:
     target_cwd = cli.normalize_workspace(args.cwd)
     env_info = cli.discover_environment()
     cfg = env_info.get("config")
-    summary = summarize_workspace_sessions(target_cwd) if os.path.isdir(target_cwd) else {
-        "total": 0, "running": 0, "liveRunning": 0, "staleRunning": 0, "untrackedRunning": 0, "interrupted": 0,
-    }
-    claude_cfg_dir = resolve_claude_config_dir()
-    discoverable, disc_reason = is_vibe_usage_discoverable_claude_root(claude_cfg_dir)
-    vibe_status = inspect_vibe_usage_status()
-    usage_tracking = {
-        "claudeConfigDir": str(claude_cfg_dir),
-        "vibeUsageDiscoverable": discoverable,
-        "discoverabilityReason": disc_reason,
-        "vibeUsage": vibe_status,
+    ws_sessions = cli.get_sessions_data(target_cwd) if os.path.isdir(target_cwd) else []
+    stale_running = sum(1 for s in ws_sessions if s.get("stale_pid"))
+    live_running = sum(1 for s in ws_sessions if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid")))
+    interrupted = sum(1 for s in ws_sessions if (s.get("effective_status") or s.get("status")) == "interrupted")
+    summary = {
+        "registryPath": cli.get_registry_path(target_cwd),
+        "total": len(ws_sessions),
+        "running": live_running,
+        "staleRunning": stale_running,
+        "interrupted": interrupted,
     }
 
     policies = (cfg or {}).get("policies") or {}
@@ -237,20 +225,16 @@ def handle_doctor(argv: list) -> int:
             "claude": env_info["claude"],
             "crouter": env_info["crouter"],
             "agents": env_info["agents"],
-            "sessionsSummary": {
-                "registryPath": cli.get_registry_path(target_cwd),
-                **summary,
-            },
-            "usageTracking": usage_tracking,
+            "sessionsSummary": summary,
             "nextStep": None if env_info["configured"] else "Run `claude-subagent setup --discover` and persist a default route.",
         }))
         return 0
 
     lines = [f"### claude-subagent Doctor (`v{__version__}`)", format_discovery_report(env_info)]
     if cfg:
-        lines.append(f"- **Default Route**: {format_route_summary(default_route)}")
         lines.append(
-            f"- **Headless Defaults**: `strictMcp={policies.get('strictMcp', True)}`, "
+            f"- **Default Route**: {format_route_summary(default_route)} | "
+            f"`strictMcp={policies.get('strictMcp', True)}`, "
             f"`permissionMode={policies.get('permissionMode', 'bypassPermissions')}`, "
             f"`delegationMode={policies.get('delegationMode', 'proactive')}`"
         )
@@ -260,32 +244,98 @@ def handle_doctor(argv: list) -> int:
         lines.append("- **Next Step**: Run `claude-subagent setup --discover` and persist a default route.")
     lines.append(
         f"- **Workspace Sessions** (`{target_cwd}`): {summary['total']} total "
-        f"(live running: {summary['liveRunning']}, stale running: {summary['staleRunning']}, interrupted: {summary['interrupted']})"
-    )
-    if vibe_status.get("detected"):
-        buckets = vibe_status.get("claudeCodeBuckets", 0)
-        vibe_sessions = vibe_status.get("claudeCodeSessions", 0)
-        cc_part = (
-            f", claude-code: {buckets} buckets / {vibe_sessions} sessions"
-            if (vibe_status.get("stateExists") or buckets or vibe_sessions)
-            else ""
-        )
-        vibe_label = (
-            f"vibe-usage detected (lastSync={vibe_status.get('lastSyncAt') or 'unknown'}, "
-            f"result={vibe_status.get('lastSyncResult') or 'unknown'}{cc_part})"
-        )
-    else:
-        vibe_label = "vibe-usage not detected"
-    lines.append(
-        f"- **Usage Tracking**: claudeConfigDir=`{claude_cfg_dir}` | discoverable={discoverable} ({disc_reason}) | {vibe_label}"
+        f"(running: {summary['running']}, stale: {summary['staleRunning']}, interrupted: {summary['interrupted']})"
     )
     print("\n".join(lines))
     return 0
 
 
-def _format_sorted_counts(counts: dict) -> str:
-    items = sorted(counts.items(), key=lambda kv: (-int(kv[1]), str(kv[0])))
-    return ", ".join(f"`{k}`={v}" for k, v in items)
+def _cmd_show(target_cwd: str, target: str | None, as_json: bool) -> int:
+    from . import cli
+
+    if not target:
+        return cli._print_cli_error("Error: `show` requires a session ID (e.g. `1`, `#1`, or `latest`).", as_json=as_json)
+    entry = cli.resolve_session_entry(target_cwd, target)
+    if not entry:
+        return cli._print_cli_error(f"Session '{target}' not found in workspace: {target_cwd}", as_json=as_json)
+
+    enriched = cli._enrich_session_entry(entry, workspace_cwd=target_cwd)
+    wt = enriched.get("worktree_path")
+    rec = recover_session_telemetry(target_cwd, enriched.get("session_id"), worktree_path=wt)
+    if rec:
+        enriched["transcript"] = rec
+    if as_json:
+        print(cli._dump_json({"ok": True, "cwd": target_cwd, "session": enriched}))
+        return 0
+
+    eff_status = enriched.get("effective_status", enriched.get("status", "completed"))
+    lines = [
+        f"### Session #{enriched.get('id')} — {enriched.get('title')}",
+        f"- **Workspace**: `{target_cwd}`",
+        f"- **UUID**: `{enriched.get('session_id')}`",
+        f"- **Status**: `{eff_status}`",
+        f"- **Model**: `{enriched.get('model')}` | **Turns**: {enriched.get('turns')}",
+        f"- **Updated**: {enriched.get('updated_at')}",
+    ]
+    if wt:
+        lines.append(f"- **Worktree**: `{wt}`")
+    act = enriched.get("last_activity") or rec.get("last_activity")
+    if act:
+        lines.append(f"- **Last Activity**: {act}")
+    if rec.get("transcript_path"):
+        lines.append(f"- **Transcript**: `{rec['transcript_path']}`")
+    print("\n".join(lines))
+    return 0
+
+
+def _cmd_stop(target_cwd: str, target: str | None, as_json: bool) -> int:
+    from . import cli
+
+    if not target:
+        return cli._print_cli_error("Error: `stop` requires a session ID (e.g. `1` or `latest`).", as_json=as_json)
+    res = cli.stop_session(target_cwd, target)
+    if as_json:
+        print(cli._dump_json(res))
+        return 0 if res.get("ok") else 1
+    if res.get("ok"):
+        verb = "Stopped running" if res.get("wasRunning") else "Session already idle"
+        print(f"{verb}: #{res['id']} (status: {res['status']})")
+        return 0
+    return cli._print_cli_error(res.get("error"), as_json=False)
+
+
+def _cmd_delete(target_cwd: str, target: str | None, as_json: bool) -> int:
+    from . import cli
+
+    if not target:
+        return cli._print_cli_error("Error: `delete` requires a session ID.", as_json=as_json)
+    entry = cli.resolve_session_entry(target_cwd, target)
+    if entry:
+        ok_stop, _, _, msg = cli._teardown_running_entry(
+            entry, invalid_pid_suffix="record preserved", failed_term_suffix="record preserved",
+            is_pid_alive_fn=cli._is_pid_alive, pgid_alive_fn=cli._pgid_alive, terminate_fn=cli._terminate_pid_group,
+        )
+        if not ok_stop:
+            return cli._print_cli_error(msg, as_json=as_json, extra={"cwd": target_cwd, "target": target, "terminated": False})
+    ok = bool(entry and cli.delete_session(target_cwd, target, expected_entry=entry))
+    if as_json:
+        print(cli._dump_json({"ok": ok, "cwd": target_cwd, "target": target}))
+        return 0 if ok else 1
+    if ok:
+        print(f"Deleted session '{target}' for: {target_cwd}")
+        return 0
+    return cli._print_cli_error(f"Session '{target}' not found or changed while deleting; current record preserved")
+
+
+def _cmd_clear(target_cwd: str, as_json: bool) -> int:
+    from . import cli
+
+    removed = cli.clear_sessions(target_cwd)
+    if as_json:
+        print(cli._dump_json({"ok": True, "cwd": target_cwd, "removed": removed}))
+    else:
+        print(f"Cleared {removed} session(s) for: {target_cwd}")
+    return 0
 
 
 def handle_sessions(argv: list) -> int:
@@ -293,19 +343,19 @@ def handle_sessions(argv: list) -> int:
 
     parser = argparse.ArgumentParser(
         prog="claude-subagent sessions",
-        description="Inspect, show details, stop, delete, or clear workspace-bound subagent sessions.",
+        description="List, inspect, prune, stop, delete, or clear workspace-bound subagent sessions.",
     )
-    parser.add_argument("action", nargs="?", default="list", choices=["list", "show", "stop", "delete", "clear", "reconcile", "stats"], help="Session action (default: list)")
+    parser.add_argument("action", nargs="?", default="list", choices=["list", "show", "stop", "delete", "clear", "prune"], help="Session action (default: list)")
     parser.add_argument("target", nargs="?", default=None, help="Session #id or UUID for show/stop/delete")
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
-    parser.add_argument("--all", dest="show_all", action="store_true", help="List sessions across all tracked workspaces")
+    parser.add_argument("--all", dest="show_all", action="store_true", help="Operate across all tracked workspaces")
     parser.add_argument("--status", default=None, help=f"Filter sessions by status ({', '.join(VALID_SESSION_STATUSES)})")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of sessions displayed (>= 0)")
     parser.add_argument("--sort", default=None, choices=["id", "recent"], help="Sort sessions (id, recent)")
-    parser.add_argument("--reconcile", action="store_true", help="Reconcile stale running sessions before listing")
-    parser.add_argument("--days", type=int, default=None, help="Filter stats to last N days (>= 1)")
+    parser.add_argument("--prune", action="store_true", help="Reconcile stale dead-PID running sessions before listing")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
     args = parser.parse_args(argv)
+
     if args.status is not None:
         try:
             args.status = validate_session_status(args.status)
@@ -313,59 +363,28 @@ def handle_sessions(argv: list) -> int:
             return cli._print_cli_error(f"Error: {e}", as_json=args.as_json)
     if args.limit is not None and args.limit < 0:
         return cli._print_cli_error("Error: `--limit` must be >= 0.", as_json=args.as_json)
-    if args.days is not None and args.days < 1:
-        return cli._print_cli_error("Error: `--days` must be >= 1.", as_json=args.as_json)
-    target_cwd = cli.normalize_workspace(args.cwd)
 
-    if args.action == "reconcile":
-        res = reconcile_stale_sessions(cwd=target_cwd, all_workspaces=args.show_all)
+    target_cwd = cli.normalize_workspace(args.cwd)
+    if args.action == "prune":
+        res = prune_stale_sessions(cwd=target_cwd, all_workspaces=args.show_all)
         if args.as_json:
             print(cli._dump_json(res))
         else:
             print(
-                f"Reconciled {res['reconciled']} stale session(s) across {res['registriesUpdated']} registry(ies) "
+                f"Pruned {res['pruned']} stale session(s) across {res['registriesUpdated']} registry(ies) "
                 f"(checked={res['checked']}, live={res['live']}, untracked={res['untracked']})."
             )
         return 0
 
-    if args.action == "stats":
-        stats = get_session_stats(cwd=target_cwd, all_workspaces=args.show_all, days=args.days)
-        if args.as_json:
-            print(cli._dump_json(stats))
-        else:
-            tok = stats.get("totalTokens") or {}
-            days_suffix = f" (last {stats['days']} days)" if stats.get("days") is not None else ""
-            total_n = int(stats.get("total") or 0)
-            cost_n = int(stats.get("costRecordedSessions", total_n))
-            tok_n = int(stats.get("tokenRecordedSessions", total_n))
-            cost_note = f" (recorded on {cost_n}/{total_n} sessions)" if total_n > 0 and cost_n < total_n else ""
-            tok_note = f" (recorded on {tok_n}/{total_n} sessions)" if total_n > 0 and tok_n < total_n else ""
-            lines = [
-                f"### Session Stats (`{stats['scope']}`){days_suffix}",
-                f"- **Total**: {stats['total']} | **Live Running**: {stats['liveRunning']} | **Stale Running**: {stats['staleRunning']} | **Untracked**: {stats['untrackedRunning']}",
-                f"- **Turns**: {stats['totalTurns']} | **Est. Cost**: ${stats['totalCostUsd']:.4f}{cost_note}",
-                f"- **Tokens**: in={tok.get('inputTokens', 0)}, out={tok.get('outputTokens', 0)}, cache_read={tok.get('cacheReadTokens', 0)}, cache_create={tok.get('cacheCreationTokens', 0)}{tok_note}",
-            ]
-            if stats.get("byStatus"):
-                lines.append("- **By Status**: " + _format_sorted_counts(stats["byStatus"]))
-            if stats.get("byModel"):
-                lines.append("- **By Model**: " + _format_sorted_counts(stats["byModel"]))
-            if stats.get("byProvider"):
-                lines.append("- **By Provider**: " + _format_sorted_counts(stats["byProvider"]))
-            if stats.get("byErrorCategory"):
-                lines.append("- **By Error**: " + _format_sorted_counts(stats["byErrorCategory"]))
-            print("\n".join(lines))
-        return 0
-
     if args.action == "list":
-        if args.reconcile:
-            reconcile_stale_sessions(cwd=target_cwd, all_workspaces=args.show_all)
-        sessions = (
-            cli.list_all_sessions(status=args.status, limit=args.limit, sort_by=args.sort or "recent")
-            if args.show_all
-            else cli.get_sessions_data(target_cwd, status=args.status, limit=args.limit, sort_by=args.sort)
-        )
+        if args.prune:
+            prune_stale_sessions(cwd=target_cwd, all_workspaces=args.show_all)
         if args.as_json:
+            sessions = (
+                cli.list_all_sessions(status=args.status, limit=args.limit, sort_by=args.sort or "recent")
+                if args.show_all
+                else cli.get_sessions_data(target_cwd, status=args.status, limit=args.limit, sort_by=args.sort)
+            )
             print(cli._dump_json({
                 "cwd": None if args.show_all else target_cwd,
                 "all": args.show_all,
@@ -376,155 +395,30 @@ def handle_sessions(argv: list) -> int:
             print(cli.get_sessions_text(target_cwd, show_all=args.show_all, status=args.status, limit=args.limit, sort_by=args.sort))
         return 0
 
-    if args.action == "show":
-        if not args.target:
-            return cli._print_cli_error("Error: `sessions show` requires a session ID (e.g. `1`, `#1`, or `latest`).", as_json=args.as_json)
-        entry = cli.resolve_session_entry(target_cwd, args.target)
-        if not entry:
-            return cli._print_cli_error(f"Session '{args.target}' not found in workspace: {target_cwd}", as_json=args.as_json)
-
-        enriched = cli._enrich_session_entry(entry, workspace_cwd=target_cwd)
-        wt = enriched.get("worktree_path")
-        rec = recover_transcript_with_worktree(target_cwd, enriched.get("session_id"), worktree_path=wt, recover_fn=recover_session_telemetry)
-        usage_tracking = inspect_claude_transcript_usage(enriched.get("session_id"), target_cwd, worktree_path=wt)
-        enriched["transcript"] = rec
-        req_model = enriched.get("requested_model")
-        explicit_act_model = enriched.get("actual_model")
-        act_model = explicit_act_model or enriched.get("model")
-        enriched["route"] = {
-            "backend": enriched.get("backend"),
-            "provider": enriched.get("provider"),
-            "requestedModel": req_model,
-            "actualModel": act_model,
-        }
-        enriched["elapsedSec"] = enriched.get("elapsed_sec")
-        enriched["exitCode"] = enriched.get("exit_code")
-        err_cat = enriched.get("error_category")
-        err_sum = enriched.get("error_summary")
-        err_hint = enriched.get("error_hint")
-        eff_status = enriched.get("effective_status", enriched.get("status", "completed"))
-        if not err_hint and (err_cat or err_sum or eff_status in ("failed", "interrupted")):
-            inferred = classify_error(
-                err_sum or "",
-                exit_code=enriched.get("exit_code"),
-                interrupted=(eff_status == "interrupted"),
-            )
-            err_hint = inferred.get("hint")
-            if not err_cat and eff_status in ("failed", "interrupted"):
-                err_cat = inferred.get("category")
-        enriched["errorCategory"] = err_cat
-        enriched["errorSummary"] = err_sum
-        enriched["errorHint"] = err_hint
-        ut_usage = usage_tracking.get("usage")
-        eff_usage = (
-            enriched.get("usage")
-            or (ut_usage if isinstance(ut_usage, dict) and any(ut_usage.values()) else None)
-            or rec.get("usage")
-        )
-        enriched["usage"] = eff_usage
-        enriched["usageTracking"] = usage_tracking
-        if args.as_json:
-            print(cli._dump_json({"ok": True, "cwd": target_cwd, "session": enriched}))
-            return 0
-
-        lines = [
-            f"### Session #{enriched.get('id')} — {enriched.get('title')}",
-            f"- **Workspace**: `{target_cwd}`",
-            f"- **UUID**: `{enriched.get('session_id')}`",
-            f"- **Status**: `{eff_status}`",
-            f"- **Model**: `{enriched.get('model')}` | **Turns**: {enriched.get('turns')}",
-            f"- **Updated**: {enriched.get('updated_at')}",
-        ]
-        if any(v is not None for v in (enriched.get("backend"), enriched.get("provider"), req_model, explicit_act_model)):
-            route_parts = "/".join(p for p in (enriched.get("backend"), enriched.get("provider")) if p) or "unknown"
-            model_desc = f"`{req_model}` → `{act_model}`" if (req_model and act_model and req_model != act_model) else f"`{act_model or req_model or 'default'}`"
-            lines.append(f"- **Route**: {route_parts} ({model_desc})")
-        if enriched.get("elapsed_sec") is not None or enriched.get("exit_code") is not None:
-            lines.append(f"- **Elapsed**: {enriched.get('elapsed_sec')}s | **Exit**: {enriched.get('exit_code')}")
-        if err_cat or err_sum:
-            lines.append(f"- **Error**: `{err_cat or 'unknown'}` — {err_sum or ''}")
-        if err_hint:
-            lines.append(f"- **Error Hint**: {err_hint}")
-        if isinstance(eff_usage, dict):
-            tok_in = int(eff_usage.get("inputTokens") or eff_usage.get("input_tokens") or 0)
-            tok_out = int(eff_usage.get("outputTokens") or eff_usage.get("output_tokens") or 0)
-            tok_cr = int(eff_usage.get("cacheReadTokens") or eff_usage.get("cache_read_input_tokens") or 0)
-            tok_cc = int(eff_usage.get("cacheCreationTokens") or eff_usage.get("cache_creation_input_tokens") or 0)
-            if tok_in or tok_out or tok_cr or tok_cc:
-                lines.append(f"- **Tokens**: in={tok_in}, out={tok_out}, cache_read={tok_cr}, cache_create={tok_cc}")
-        lines.append(
-            f"- **Usage Tracking**: trackable={usage_tracking['trackable']} ({usage_tracking['reason']}) | "
-            f"vibeUsageDiscoverable={usage_tracking['vibeUsageDiscoverable']} ({usage_tracking['discoverabilityReason']})"
-        )
-        if wt:
-            lines.append(f"- **Worktree**: `{wt}`")
-        act = enriched.get("last_activity") or rec.get("last_activity")
-        if act:
-            lines.append(f"- **Last Activity**: {act}")
-        if rec.get("transcript_path") or usage_tracking.get("transcriptPath"):
-            lines.append(f"- **Transcript**: `{rec.get('transcript_path') or usage_tracking.get('transcriptPath')}`")
-        print("\n".join(lines))
-        return 0
-
-    if args.action == "stop":
-        if not args.target:
-            return cli._print_cli_error("Error: `stop` requires a session ID (e.g. `1` or `latest`).", as_json=args.as_json)
-        res = cli.stop_session(target_cwd, args.target)
-        if args.as_json:
-            print(cli._dump_json(res))
-            return 0 if res.get("ok") else 1
-        if res.get("ok"):
-            verb = "Stopped running" if res.get("wasRunning") else "Session already idle"
-            print(f"{verb}: #{res['id']} (status: {res['status']})")
-            return 0
-        return cli._print_cli_error(res.get("error"), as_json=False)
-
-    if args.action == "delete":
-        if not args.target:
-            return cli._print_cli_error("Error: `sessions delete` requires a session ID.", as_json=args.as_json)
-        entry = cli.resolve_session_entry(target_cwd, args.target)
-        if entry:
-            ok_stop, _, _, msg = cli._teardown_running_entry(
-                entry, invalid_pid_suffix="record preserved", failed_term_suffix="record preserved",
-                is_pid_alive_fn=cli._is_pid_alive, pgid_alive_fn=cli._pgid_alive, terminate_fn=cli._terminate_pid_group,
-            )
-            if not ok_stop:
-                return cli._print_cli_error(msg, as_json=args.as_json, extra={"cwd": target_cwd, "target": args.target, "terminated": False})
-        ok = bool(entry and cli.delete_session(target_cwd, args.target, expected_entry=entry))
-        if args.as_json:
-            print(cli._dump_json({"ok": ok, "cwd": target_cwd, "target": args.target}))
-            return 0 if ok else 1
-        if ok:
-            print(f"Deleted session '{args.target}' for: {target_cwd}")
-            return 0
-        return cli._print_cli_error(f"Session '{args.target}' not found or changed while deleting; current record preserved")
-
-    removed = cli.clear_sessions(target_cwd)
-    if args.as_json:
-        print(cli._dump_json({"ok": True, "cwd": target_cwd, "removed": removed}))
-    else:
-        print(f"Cleared {removed} session(s) for: {target_cwd}")
-    return 0
+    dispatch = {
+        "show": lambda: _cmd_show(target_cwd, args.target, args.as_json),
+        "stop": lambda: _cmd_stop(target_cwd, args.target, args.as_json),
+        "delete": lambda: _cmd_delete(target_cwd, args.target, args.as_json),
+        "clear": lambda: _cmd_clear(target_cwd, args.as_json),
+    }
+    return dispatch[args.action]()
 
 
-_TARGET_VERB_DESCRIPTIONS = {
-    "show": "Inspect detailed telemetry, route, transcript, and usage tracking for a session.",
-    "stop": "Stop a running subagent session by terminating its process group.",
-    "delete": "Stop (if running) and remove a session record from the workspace registry.",
+_TARGET_HANDLERS = {
+    "show": ("Inspect session status, model, worktree, and transcript path.", _cmd_show),
+    "stop": ("Stop a running subagent session by terminating its process group.", _cmd_stop),
+    "delete": ("Stop (if running) and remove a session record from the workspace registry.", _cmd_delete),
 }
 
 
 def _handle_target_verb(action: str, argv: list, *, verb_name: str | None = None) -> int:
+    from . import cli
+
     prog_verb = verb_name or ("rm" if action == "delete" else action)
-    parser = argparse.ArgumentParser(
-        prog=f"claude-subagent {prog_verb}",
-        description=_TARGET_VERB_DESCRIPTIONS.get(action, f"Manage a workspace subagent session ({action})."),
-    )
+    desc, fn = _TARGET_HANDLERS[action]
+    parser = argparse.ArgumentParser(prog=f"claude-subagent {prog_verb}", description=desc)
     parser.add_argument("target", nargs="?", default=None, help="Session #id, 'latest', or UUID")
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
     ns = parser.parse_args(argv)
-    cmd_argv = [action] + ([ns.target] if ns.target else []) + ["--cwd", ns.cwd]
-    if ns.as_json:
-        cmd_argv.append("--json")
-    return handle_sessions(cmd_argv)
+    return fn(cli.normalize_workspace(ns.cwd), ns.target, ns.as_json)
