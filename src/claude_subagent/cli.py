@@ -8,6 +8,7 @@ workflows. Zero external dependencies (Python 3.9+ stdlib only).
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import sys
@@ -68,18 +69,21 @@ from .sessions import (
     delete_session,
     finalize_session,  # noqa: F401
     get_registry_path,
+    get_session_stats,  # noqa: F401
     get_sessions_data,
     get_sessions_text,  # noqa: F401
     list_all_sessions,
     list_sessions,
     load_registry,  # noqa: F401
     make_title,  # noqa: F401
+    reconcile_stale_sessions,  # noqa: F401
     record_session,  # noqa: F401
     register_running_session,  # noqa: F401
     resolve_session,  # noqa: F401
     resolve_session_entry,
     save_registry,  # noqa: F401
     stop_session,
+    summarize_workspace_sessions,  # noqa: F401
     update_session_pid,  # noqa: F401
 )
 from .subcommands import (
@@ -95,13 +99,20 @@ from .telemetry import (
     StreamStateTracker,  # noqa: F401
     _encode_claude_project_dir,  # noqa: F401
     clean_output,  # noqa: F401
+    classify_error,  # noqa: F401
     extract_actual_model,  # noqa: F401
+    find_claude_transcript_path,  # noqa: F401
     format_delivery_report,  # noqa: F401
     format_metrics,  # noqa: F401
+    inspect_claude_transcript_usage,  # noqa: F401
+    inspect_vibe_usage_status,  # noqa: F401
+    is_free_or_local_model,  # noqa: F401
+    is_vibe_usage_discoverable_claude_root,  # noqa: F401
     parse_stream_event,  # noqa: F401
     recover_session_telemetry,  # noqa: F401
     recover_transcript_with_worktree,  # noqa: F401
     render_run_output,  # noqa: F401
+    resolve_claude_config_dir,  # noqa: F401
     truncate_error,  # noqa: F401
 )
 
@@ -342,32 +353,75 @@ def build_command(
     return [resolved_claude] + claude_args
 
 
-_LEADING_VALUE_FLAGS = frozenset({"-C", "--cwd", "--workspace"})
 _DISPATCH_VERBS = frozenset({
-    "setup", "config", "models", "doctor", "sessions",
+    "setup", "config", "models", "doctor", "sessions", "stats", "reconcile",
     "list", "ps", "clear", "show", "stop", "rm", "close",
     "run", *FOLLOWUP_VERBS,
 })
 
 
+@functools.lru_cache(maxsize=1)
+def _parser_flag_kinds() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    bool_flags: set[str] = set()
+    value_flags: set[str] = set()
+    optional_flags: set[str] = set()
+    for action in build_parser()._actions:
+        if not action.option_strings:
+            continue
+        if action.nargs == 0:
+            bool_flags.update(action.option_strings)
+        elif action.nargs == "?":
+            optional_flags.update(action.option_strings)
+        else:
+            value_flags.update(action.option_strings)
+    return frozenset(bool_flags), frozenset(value_flags), frozenset(optional_flags)
+
+
 def _extract_leading_verb(raw_argv: list) -> tuple[str | None, list]:
-    """Find a subcommand verb even when workspace flags (-C/--cwd/--workspace) precede it."""
+    """Find a subcommand verb even when registered CLI flags precede it."""
+    bool_flags, value_flags, optional_flags = _parser_flag_kinds()
     i = 0
     n = len(raw_argv)
+    bare_optional_indices: list[int] = []
     while i < n:
         tok = raw_argv[i]
-        if tok == "--":
+        if tok == "--" or tok in ("-h", "--help", "-V", "--version"):
             return None, list(raw_argv)
-        if tok in _LEADING_VALUE_FLAGS:
+        if tok.startswith("--") and "=" in tok:
+            flag_name = tok.split("=", 1)[0]
+            if flag_name in value_flags or flag_name in optional_flags:
+                i += 1
+                continue
+            return None, list(raw_argv)
+        if tok in bool_flags:
+            i += 1
+            continue
+        if tok in value_flags:
+            if i + 1 >= n:
+                return None, list(raw_argv)
             i += 2
             continue
-        if any(tok.startswith(f"{flag}=") for flag in _LEADING_VALUE_FLAGS):
-            i += 1
+        if tok in optional_flags:
+            if i + 1 < n and not raw_argv[i + 1].startswith("-") and raw_argv[i + 1] not in _DISPATCH_VERBS:
+                i += 2
+            else:
+                bare_optional_indices.append(i)
+                i += 1
             continue
         if tok.startswith("-"):
             return None, list(raw_argv)
         if tok in _DISPATCH_VERBS:
-            return tok, list(raw_argv[:i]) + list(raw_argv[i + 1 :])
+            leading = list(raw_argv[:i])
+            trailing = list(raw_argv[i + 1 :])
+            if bare_optional_indices:
+                bare_set = set(bare_optional_indices)
+                reordered_leading = [t for idx_l, t in enumerate(leading) if idx_l not in bare_set]
+                bare_tokens = [leading[idx_l] for idx_l in bare_optional_indices]
+                if "--" in trailing:
+                    sep = trailing.index("--")
+                    return tok, reordered_leading + trailing[:sep] + bare_tokens + trailing[sep:]
+                return tok, reordered_leading + trailing + bare_tokens
+            return tok, leading + trailing
         return None, list(raw_argv)
     return None, list(raw_argv)
 
@@ -382,6 +436,8 @@ def main(argv=None):
         "models": handle_models,
         "doctor": handle_doctor,
         "sessions": handle_sessions,
+        "stats": lambda rest: handle_sessions(["stats"] + rest),
+        "reconcile": lambda rest: handle_sessions(["reconcile"] + rest),
     }
     if verb in direct_handlers:
         sys.exit(direct_handlers[verb](verb_rest))
@@ -392,7 +448,7 @@ def main(argv=None):
 
     target_verbs = {"show": "show", "stop": "stop", "rm": "delete", "close": "delete"}
     if verb in target_verbs:
-        sys.exit(_handle_target_verb(target_verbs[verb], verb_rest))
+        sys.exit(_handle_target_verb(target_verbs[verb], verb_rest, verb_name=verb))
 
     sub_verb = None
     preset_resume = None
@@ -400,18 +456,36 @@ def main(argv=None):
         sub_verb = verb
         raw_argv = verb_rest
         if sub_verb in FOLLOWUP_VERBS:
+            bool_flags, value_flags, optional_flags = _parser_flag_kinds()
             idx = 0
+            has_explicit_target = False
             while idx < len(raw_argv):
                 tok = raw_argv[idx]
-                if tok == "--":
+                if tok == "--" or tok in ("-h", "--help", "-V", "--version"):
                     break
-                if tok in _LEADING_VALUE_FLAGS:
-                    idx += 2
-                    continue
-                if any(tok.startswith(f"{flag}=") for flag in _LEADING_VALUE_FLAGS):
+                if tok in ("-r", "--resume", "-c", "--continue-session") or tok.startswith("--resume="):
+                    has_explicit_target = True
+                if tok.startswith("--") and "=" in tok:
+                    flag_name = tok.split("=", 1)[0]
+                    if flag_name in value_flags or flag_name in optional_flags:
+                        idx += 1
+                        continue
+                    break
+                if tok in bool_flags:
                     idx += 1
                     continue
-                if not tok.startswith("-"):
+                if tok in value_flags:
+                    idx += 2
+                    continue
+                if tok in optional_flags:
+                    if idx + 1 < len(raw_argv) and not raw_argv[idx + 1].startswith("-"):
+                        idx += 2
+                    else:
+                        idx += 1
+                    continue
+                if tok.startswith("-"):
+                    break
+                if not has_explicit_target:
                     preset_resume = tok
                     raw_argv = raw_argv[:idx] + raw_argv[idx + 1 :]
                 break
@@ -434,7 +508,7 @@ def main(argv=None):
         sys.exit(handle_sessions(["list", "--cwd", args.cwd] + json_flag))
 
     pos = list(args.positionals or [])
-    if sub_verb in FOLLOWUP_VERBS and not preset_resume and not args.resume and pos:
+    if sub_verb in FOLLOWUP_VERBS and not preset_resume and not args.resume and not args.continue_session and pos:
         preset_resume = pos.pop(0)
 
     eff_resume = args.resume or preset_resume
