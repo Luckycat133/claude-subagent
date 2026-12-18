@@ -26,11 +26,13 @@ claude-subagent --provider ollama "Summarize local diff."   # uses ollama's defa
 claude-subagent -w "Implement rate limiter middleware and add tests."
 claude-subagent -w feat-ratelimit "Implement rate limiter middleware."
 
-# Follow-up, fork, inspect, stop & clean up (bound to target workspace):
+# Follow-up, fork, inspect, reconcile, stats, stop & clean up (bound to target workspace):
 claude-subagent send 1 -C /path/to/repo "Cover missing Authorization header and re-run pytest."
 claude-subagent fork 1 -C /path/to/repo "Try an alternative middleware design."
-claude-subagent ps -C /path/to/repo
-claude-subagent ps --all          # list across all tracked workspaces
+claude-subagent ps -C /path/to/repo --status running --limit 10 --sort recent
+claude-subagent ps --all --limit 20   # list recent sessions across all tracked workspaces
+claude-subagent stats --all --days 7  # status/model/provider/error breakdown & token usage
+claude-subagent sessions reconcile -C /path/to/repo  # mark stale dead-PID runs interrupted
 claude-subagent show 1 -C /path/to/repo --json
 claude-subagent stop 1 -C /path/to/repo
 claude-subagent rm 1 -C /path/to/repo
@@ -89,14 +91,16 @@ claude-subagent "Quick check" -- --disable-slash-commands
 - `claude-subagent [run] ["<prompt>"] [flags...] [-- <extra claude args...>]`
 - `claude-subagent send <id> ["<message>"] [flags...]` (aliases: `reply`, `followup`, `resume`)
 - `claude-subagent fork <id> ["<message>"] [flags...]`
-- `claude-subagent ps [--all] [-C|--cwd|--workspace <dir>] [--json]` (alias: `list`)
+- `claude-subagent ps [--all] [--status running|completed|failed|interrupted|stopped] [--limit N] [--sort recent|id] [--reconcile] [-C|--cwd|--workspace <dir>] [--json]` (alias: `list`)
+- `claude-subagent stats [--all] [--days N] [-C|--cwd|--workspace <dir>] [--json]`
+- `claude-subagent reconcile [--all] [-C|--cwd|--workspace <dir>] [--json]`
 - `claude-subagent show <id> [-C|--cwd|--workspace <dir>] [--json]`
 - `claude-subagent stop <id> [-C|--cwd|--workspace <dir>] [--json]`
 - `claude-subagent rm <id> [-C|--cwd|--workspace <dir>] [--json]` (alias: `close`)
 - `claude-subagent clear [-C|--cwd|--workspace <dir>] [--json]`
-- `claude-subagent sessions [list|show <id>|stop <id>|delete <id>|clear] [--all] [-C|--cwd|--workspace <dir>] [--json]`
+- `claude-subagent sessions [list|show <id>|stop <id>|delete <id>|clear|reconcile|stats] [--all] [--status S] [--limit N] [--sort recent|id] [--days N] [-C|--cwd|--workspace <dir>] [--json]`
 - `claude-subagent models [--json]`
-- `claude-subagent doctor [-C|--cwd|--workspace <dir>] [--json]`
+- `claude-subagent doctor [-C|--cwd|--workspace <dir>] [--json]` (includes `usageTracking` & Vibe Usage status)
 - `claude-subagent setup [--discover] [--json] [--backend ...] [--provider ...] [-m|--model ...] [--delegation-mode ...] [--permission-mode ...] [--usage-policy ...] [--scenario name=provider:model] [--strict-mcp-default|--with-mcp-default] [--note ...] [--replace]`
 - `claude-subagent config show | path | reset`
 
@@ -109,7 +113,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 | `-r, --resume <num\|uuid>` | Resume session by number (`1`, `#1`) or UUID (preserves worktree tracking) |
 | `-c, --continue-session` | Continue the most recent session in the target workspace |
 | `--fork, --fork-session` | Branch from `-r`/`-c` into a new numbered session (`--fork-session`) |
-| `--ephemeral, --no-session-persistence` | Skip saving transcript and registry entry |
+| `--ephemeral, --no-session-persistence` | Skip saving Claude Code transcript and registry entry (omits local usage tracking such as Vibe Usage) |
 | `-w, --worktree [name]` | Isolate execution in a git worktree (auto-promotes `-w "<prompt>"` when no separate prompt is passed) |
 | `-R, --readonly` | Read-only shorthand (`--allowed-tools readonly`) |
 | `--role <research\|review\|implement>` | Role preset (uses `~/.claude/agents/workflow-*` if installed, else safe tool preset) |

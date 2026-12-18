@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -41,7 +41,8 @@ Concurrent resume/continue of an active or starting round is rejected before lau
 - **Native-grade zero-ceremony CLI**: Spawn with `claude-subagent "do X"`, `claude-subagent -C /repo --readonly "..."`, or `claude-subagent -w "..."` without repeating boilerplate flags—defaults handle route, title, `--strict-mcp-config`, and `--no-chrome` (~0.4s local startup).
 - **Target-workspace session binding (IDE-agnostic)**: Sessions (`#1`, `#2`, `-c`, `send`, `ps`, `stop`) bind strictly to the specified target workspace (`-C` / `--cwd` / `--workspace`) via `realpath`, working identically across every IDE without host-specific adapters (`ps --all` lists across all workspaces).
 - **Flexible model selection with preserved default**: Keeps your configured default route while allowing one-shot `-m <model>` overrides (`sonnet`/`opus`/`haiku`/`fable`/`claude-*` auto-route native, others inherit your saved provider), `--provider <p>`, and `claude-subagent models`.
-- **Native-style worker verbs & live progress**: `send <id> "msg"`, `fork <id> "msg"`, `ps`, `show <id>`, `stop <id>`, `rm <id>`, `doctor --json`, and structured `--json` output, backed by real-time `stream-json` `stderr` progress and stale-PID detection.
+- **Native-style worker verbs & live progress**: `send <id> "msg"`, `fork <id> "msg"`, `ps [--all] [--status S] [--limit N] [--sort recent|id]`, `stats [--all] [--days N]`, `reconcile [--all]`, `show <id>`, `stop <id>`, `rm <id>`, `doctor --json`, and structured `--json` output, backed by real-time `stream-json` `stderr` progress, stale-PID reconciliation, and structured error classification (`transient_upstream`, `rate_limited`, `auth_or_quota`, `invalid_model`).
+- **Read-only usage tracking readiness**: `doctor`, `show`, and run `--json` outputs report Claude Code transcript persistence (`--ephemeral` skips persistence), token metrics (`metrics.usage`), and local Vibe Usage sync status when present.
 - **Mandatory first-run setup & persistent policy** (`~/.config/claude-subagent/config.json`): Discovers configured models (`claude` native and optional `crouter` providers), confirms a persistent default route + delegation/usage policy once, and merges partial `setup` updates safely.
 - **Works great standalone, even better with `crouter`**: Runs native `claude` out of the box. When [`crouter`](https://github.com/Luckycat133/crouter) is installed, supports provider/model routing while always passing `--once` so your global `crouter use` default stays untouched.
 - **Zero idle token tax (`Skill + CLI`)**: No always-on MCP schemas; progressive Agent Skill (`skills/claude-subagent/`) and stdlib-only Python 3.9+ CLI.
@@ -123,8 +124,10 @@ claude-subagent -m sonnet "Review this critical concurrency fix."
 # Scoped coding worker in an isolated git worktree:
 claude-subagent -w "Refactor auth 401 errors in src/auth/ and run pytest tests/test_auth_errors.py -q."
 
-# Inspect sessions, follow up, fork, or stop:
-claude-subagent ps -C /path/to/repo
+# Inspect sessions, stats, reconcile stale PIDs, follow up, fork, or stop:
+claude-subagent ps -C /path/to/repo --status running --limit 10
+claude-subagent stats --all --days 7
+claude-subagent sessions reconcile -C /path/to/repo
 claude-subagent show 1 -C /path/to/repo
 claude-subagent send 1 -C /path/to/repo "Handle missing Authorization header and re-run pytest."
 claude-subagent fork 1 -C /path/to/repo "Try alternative middleware design."

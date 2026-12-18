@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -20,7 +20,8 @@
 - **原生级零冗余调用体验**：直接写 `claude-subagent "做 X"`、`claude-subagent -C /repo --readonly "..."` 或 `claude-subagent -w "..."`，无需每次手填 `--title`/`--allowed-tools`/`--strict-mcp`/`--provider`，默认已含极速无头配置（`--strict-mcp-config` + `--no-chrome`，本地启动 ~0.4s）。
 - **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`ps`、`stop` 严格绑定到指定的目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区查看）。
 - **默认模型稳固 + 按次自由选模**：保留已配置的默认模型，同时支持单次 `-m <model>`（`sonnet`/`opus`/`haiku`/`fable`/`claude-*` 自动走原生 Claude，其余模型自动继承默认供应商）、`--provider <p>` 与 `claude-subagent models` 查看可用模型。
-- **原生风格动词 & 实时进度**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps`、`show <id>`、`stop <id>`、`rm <id>`、`doctor --json` 与 `--json` 结构化信封；通过 `stream-json` 实时向 `stderr` 输出轮次/工具进度并支持僵死 PID 检测。
+- **原生风格动词 & 可观测性**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps [--all] [--status S] [--limit N] [--sort recent|id]`、`stats [--all] [--days N]`、`reconcile [--all]`、`show <id>`、`stop <id>`、`rm <id>`、`doctor --json` 与 `--json` 结构化信封；支持 `stream-json` 实时进度、僵死 PID 清理与结构化错误分类（`transient_upstream`、`rate_limited`、`auth_or_quota`、`invalid_model`）。
+- **只读用量追踪就绪检查**：`doctor`、`show` 与运行 `--json` 输出会报告 Claude Code 会话日志持久化（`--ephemeral` 跳过持久化）、Token 统计（`metrics.usage`）及本地 Vibe Usage 同步状态。
 - **强制首次 Setup 与持久化策略**（`~/.config/claude-subagent/config.json`）：首次使用探测可用模型并确认默认路由与协作策略，后续部分更新自动增量合并。
 - **原生 Claude 开箱即用，搭配 `crouter` 体验更佳**：未安装 `crouter` 时直连原生 `claude`；检测到 `crouter` 时始终附带 `--once` 不改写全局 `crouter use`。
 - **并发安全 & 干净收尾**：`realpath` 规范化文件锁注册表、worktree 续接自动追踪、脏仓库增量 Git 检测，以及全进程组强杀清理（`SIGINT → SIGTERM → SIGKILL`）。
@@ -88,8 +89,10 @@ claude-subagent -C /path/to/repo --readonly "排查 src/auth/ 的 token 校验�
 claude-subagent -m sonnet "用 sonnet 精审本次并发修复"
 claude-subagent -w "重构 src/auth/ 401 错误返回并跑 pytest tests/test_auth_errors.py -q"
 
-# 会话查看、对话续接、分叉与中止：
-claude-subagent ps -C /path/to/repo
+# 会话查看、统计、僵死 PID 清理、续接、分叉与中止：
+claude-subagent ps -C /path/to/repo --status running --limit 10
+claude-subagent stats --all --days 7
+claude-subagent sessions reconcile -C /path/to/repo
 claude-subagent show 1 -C /path/to/repo
 claude-subagent send 1 -C /path/to/repo "补齐缺失 Authorization 头的边界情况并重跑 pytest"
 claude-subagent fork 1 -C /path/to/repo "尝试另一种中间件实现思路"
