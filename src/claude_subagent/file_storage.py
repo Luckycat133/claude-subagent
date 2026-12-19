@@ -29,7 +29,7 @@ def resolve_xdg_path(env_var: str, xdg_var: str, fallback_rel: str, *parts: str)
 
 @contextmanager
 def _file_lock(lock_path: str, exclusive: bool = True):
-    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
     if fcntl is None:
         yield
         return
@@ -55,8 +55,9 @@ def _read_json_dict(path: str):
 
 
 def _write_json_atomic(path: str, data: dict):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=os.path.dirname(path))
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(data, stream, indent=2, ensure_ascii=False)

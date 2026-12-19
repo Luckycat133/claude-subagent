@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -17,7 +18,9 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 from support import (
+    BIN_PATH,
     PARENT_ENV_KEYS,
+    REPO_ROOT,
     create_exec_capable_tempdir,
     make_fake_exec,
     run_cli_subprocess,
@@ -402,6 +405,134 @@ class CliUxAndCleanupTests(unittest.TestCase):
             self.assertIn("workflow-researcher", env_info["agents"])
             eff_agent, eff_tools = cli._resolve_role_defaults(role="research")
             self.assertEqual((eff_agent, eff_tools), ("workflow-researcher", None))
+
+    def test_rm_latest_show_unknown_uuid_and_idle_stop_noop(self):
+        # 1. `rm latest` stops a running entry and actually deletes its registry record
+        sid = "dddddddd-1111-2222-3333-444444444444"
+        cli.register_running_session(self.ws_dir, sid, "active task", "fake", pid=999999, run_token="tok1")
+        with patch.object(cli, "_is_pid_alive", return_value=True), \
+                patch.object(cli, "_terminate_pid_group", return_value=True) as kill_mock:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli._handle_target_verb("delete", ["latest", "-C", self.ws_dir, "--json"], verb_name="rm")
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(buf.getvalue())["ok"])
+        kill_mock.assert_called_once_with(999999, grace_sec=2.0)
+        self.assertEqual(cli.load_registry(self.ws_dir)["sessions"], [])
+
+        # 2. `show` and `rm` reject nonexistent long UUIDs instead of returning synthetic entries
+        bogus_uuid = "99999999-9999-9999-9999-999999999999"
+        show_proc = run_cli_subprocess(["show", bogus_uuid, "-C", self.ws_dir, "--json"], env=self._clean_cli_env(), check=False)
+        self.assertEqual(show_proc.returncode, 1)
+        self.assertFalse(json.loads(show_proc.stdout)["ok"])
+        rm_proc = run_cli_subprocess(["rm", bogus_uuid, "-C", self.ws_dir, "--json"], env=self._clean_cli_env(), check=False)
+        self.assertEqual(rm_proc.returncode, 1)
+        self.assertFalse(json.loads(rm_proc.stdout)["ok"])
+
+        # 3. `stop` on an already-idle session does not rewrite registry or bump updated_at
+        cli.record_session(self.ws_dir, sid, "idle task", "fake")
+        reg = cli.load_registry(self.ws_dir)
+        reg["sessions"][0]["updated_at"] = "2020-01-01 00:00"
+        cli.save_registry(self.ws_dir, reg)
+        reg_path = cli.get_registry_path(self.ws_dir)
+        mtime_before = os.stat(reg_path).st_mtime_ns
+        res = cli.stop_session(self.ws_dir, "1")
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["wasRunning"])
+        self.assertEqual(cli.load_registry(self.ws_dir)["sessions"][0]["updated_at"], "2020-01-01 00:00")
+        self.assertEqual(os.stat(reg_path).st_mtime_ns, mtime_before)
+
+    def test_invalid_utf8_stream_and_subdir_git_delta(self):
+        # 1. Invalid UTF-8 bytes in subprocess stdout under LC_ALL=C do not drop the final result
+        fake_bin = make_fake_exec(
+            self.tmp_dir, "claude_bad_utf8",
+            "#!/bin/sh\nprintf 'raw \\377 byte\\n'\n"
+            "printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":5,\"num_turns\":1,\"session_id\":\"eeeeeeee-1111-2222-3333-444444444444\",\"model\":\"claude-sonnet\",\"result\":\"decoded ok\"}\\n'\n",
+        )
+        env = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_bin, LC_ALL="C")
+        proc = run_cli_subprocess(["--allow-unconfigured", "-C", self.ws_dir, "--json", "-q", "Test"], env=env, check=False)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"])
+        self.assertIn("decoded ok", data["report"])
+
+        # 2. Subdirectory -C accurately detects run-delta edits on pre-existing dirty files + renames
+        repo = os.path.join(self.tmp_dir, "sub_git_repo")
+        sub = os.path.join(repo, "sub")
+        os.makedirs(sub, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+        a_file = os.path.join(sub, "a.txt")
+        with open(a_file, "w", encoding="utf-8") as f:
+            f.write("v1\n")
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        with open(a_file, "w", encoding="utf-8") as f:
+            f.write("v2 dirty before run\n")
+        pre_snap = cli.snapshot_git_state(sub)
+        self.assertIsNotNone(pre_snap)
+        self.assertIsNotNone(pre_snap["sub/a.txt"][2])
+        with open(a_file, "w", encoding="utf-8") as f:
+            f.write("v3 edited during run with longer content\n")
+        summary, files = cli.get_git_changes(sub, base_head=cli.get_git_head(sub), pre_snapshot=pre_snap)
+        self.assertIn("1 file(s) touched this run", summary)
+        self.assertEqual(files, [("M", "sub/a.txt")])
+
+    def test_send_trailing_resume_relative_config_json_errors_and_install_sh(self):
+        # 1. `send "msg" -r 1` preserves prompt when -r/-c trails the prompt
+        sid = "ffffffff-1111-2222-3333-444444444444"
+        cli.record_session(self.ws_dir, sid, "initial", "claude-sonnet")
+        send_proc = run_cli_subprocess(
+            ["send", "follow up text", "-r", "1", "-C", self.ws_dir, "--allow-unconfigured", "--dry-run"],
+            env=self._clean_cli_env(),
+            check=False,
+        )
+        self.assertEqual(send_proc.returncode, 0, msg=send_proc.stderr + send_proc.stdout)
+        send_data = json.loads(send_proc.stdout)
+        self.assertEqual(send_data["sessionId"], sid)
+        self.assertEqual(send_data["command"][send_data["command"].index("-p") + 1], "follow up text")
+
+        # 2. Bare relative CLAUDE_SUBAGENT_CONFIG succeeds without FileNotFoundError
+        rel_env = self._clean_cli_env(CLAUDE_SUBAGENT_CONFIG="rel_cfg.json")
+        rel_proc = subprocess.run(
+            [sys.executable, BIN_PATH, "setup", "--backend", "native", "--provider", "claude", "--json"],
+            cwd=self.tmp_dir, env=rel_env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(rel_proc.returncode, 0, msg=rel_proc.stderr + rel_proc.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp_dir, "rel_cfg.json")))
+
+        # 3. `setup --scenario bad --json` and non-SETUP_REQUIRED RuntimeError honor --json
+        bad_sc = run_cli_subprocess(
+            ["setup", "--scenario", "missing_equals", "--json"], env=self._clean_cli_env(), check=False,
+        )
+        self.assertEqual(bad_sc.returncode, 1)
+        self.assertFalse(json.loads(bad_sc.stdout)["ok"])
+
+        with patch.object(cli, "resolve_effective_route", side_effect=RuntimeError("route boom")):
+            rc_err, out_err = cli.execute_subagent(prompt="hi", cwd=self.ws_dir, json_output=True)
+        self.assertEqual(rc_err, 1)
+        err_obj = json.loads(out_err)
+        self.assertFalse(err_obj["ok"])
+        self.assertIn("route boom", err_obj["error"])
+
+        # 4. install.sh honors CLAUDE_CONFIG_DIR and validates missing option values
+        inst_bin = os.path.join(self.tmp_dir, "inst_bin")
+        inst_claude_cfg = os.path.join(self.tmp_dir, "inst_claude_cfg")
+        inst_env = os.environ.copy()
+        inst_env["CLAUDE_CONFIG_DIR"] = inst_claude_cfg
+        inst_ok = subprocess.run(
+            ["bash", str(REPO_ROOT / "install.sh"), "--bin-dir", inst_bin, "--agents"],
+            env=inst_env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(inst_ok.returncode, 0, msg=inst_ok.stderr + inst_ok.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(inst_claude_cfg, "agents", "workflow-reviewer.md")))
+        inst_bad = subprocess.run(
+            ["bash", str(REPO_ROOT / "install.sh"), "--bin-dir"],
+            env=inst_env, capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(inst_bad.returncode, 0)
+        self.assertIn("--bin-dir requires a value", inst_bad.stderr)
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ def execute_subagent(
                     "error": "SETUP_REQUIRED: Run `claude-subagent setup --discover` and persist a default route.",
                 })
             return cli.EXIT_SETUP_REQUIRED, format_setup_required_message(env_info)
-        return 1, f"Error: {e}"
+        return error_result(str(e), f"Error: {e}")
     except ValueError as e:
         return error_result(str(e), f"Error: {e}")
 

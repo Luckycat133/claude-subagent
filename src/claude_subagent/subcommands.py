@@ -88,7 +88,7 @@ def handle_setup(argv: list) -> int:
     try:
         scenarios = _parse_scenario_args(args.scenario, existing=existing_pol.get("scenarioOverrides") or {})
     except ValueError as e:
-        return cli._print_cli_error(f"Error: {e}")
+        return cli._print_cli_error(f"Error: {e}", as_json=args.as_json)
 
     resolved_backend = args.backend or (
         "native"
@@ -262,6 +262,8 @@ def _cmd_show(target_cwd: str, target: str | None, as_json: bool) -> int:
     enriched = cli._enrich_session_entry(entry, workspace_cwd=target_cwd)
     wt = enriched.get("worktree_path")
     rec = recover_session_telemetry(target_cwd, enriched.get("session_id"), worktree_path=wt)
+    if enriched.get("id") is None and not rec.get("exists"):
+        return cli._print_cli_error(f"Session '{target}' not found in workspace: {target_cwd}", as_json=as_json)
     if rec:
         enriched["transcript"] = rec
     if as_json:
@@ -310,6 +312,8 @@ def _cmd_delete(target_cwd: str, target: str | None, as_json: bool) -> int:
     if not target:
         return cli._print_cli_error("Error: `delete` requires a session ID.", as_json=as_json)
     entry = cli.resolve_session_entry(target_cwd, target)
+    if not entry or entry.get("id") is None:
+        entry = None
     if entry:
         ok_stop, _, _, msg = cli._teardown_running_entry(
             entry, invalid_pid_suffix="record preserved", failed_term_suffix="record preserved",
@@ -317,7 +321,7 @@ def _cmd_delete(target_cwd: str, target: str | None, as_json: bool) -> int:
         )
         if not ok_stop:
             return cli._print_cli_error(msg, as_json=as_json, extra={"cwd": target_cwd, "target": target, "terminated": False})
-    ok = bool(entry and cli.delete_session(target_cwd, target, expected_entry=entry))
+    ok = bool(entry and cli.delete_session(target_cwd, str(entry["id"]), expected_entry=entry))
     if as_json:
         print(cli._dump_json({"ok": ok, "cwd": target_cwd, "target": target}))
         return 0 if ok else 1

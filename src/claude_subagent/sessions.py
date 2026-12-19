@@ -558,13 +558,15 @@ def stop_session(cwd: str, ref: str) -> dict:
                         "wasRunning": was_running, "terminated": terminated, "status": s["status"],
                         "error": f"Session #{s['id']} changed while stopping; current round left unchanged",
                     }
+                changed = bool(was_running or s.get("status") == "running" or s.get("pid") is not None)
                 if was_running or s.get("status") == "running":
                     s["stop_requested"] = True
                     s["status"] = "stopped"
                     s["last_activity"] = "Stopped via `claude-subagent stop`"
-                s["pid"] = None
-                s["updated_at"] = _local_minute_now()
-                return True, {
+                if changed:
+                    s["pid"] = None
+                    s["updated_at"] = _local_minute_now()
+                return changed, {
                     "ok": True, "found": True, "id": s["id"],
                     "wasRunning": was_running, "terminated": terminated, "status": s["status"],
                 }

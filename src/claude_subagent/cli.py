@@ -454,9 +454,10 @@ def main(argv=None):
         if sub_verb in FOLLOWUP_VERBS:
             pos_idx, _ = _scan_first_positional(raw_argv)
             if pos_idx is not None:
+                pre_sep = raw_argv[:raw_argv.index("--")] if "--" in raw_argv else raw_argv
                 has_explicit = any(
                     t in ("-r", "--resume", "-c", "--continue-session") or t.startswith("--resume=")
-                    for t in raw_argv[:pos_idx]
+                    for t in pre_sep
                 )
                 if not has_explicit:
                     preset_resume = raw_argv[pos_idx]

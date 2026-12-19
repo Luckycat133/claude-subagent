@@ -112,6 +112,8 @@ def _probe_command_stdout(cmd: list, timeout: int = 5):
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         return proc.stdout if proc.returncode == 0 else None

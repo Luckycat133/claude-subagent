@@ -21,8 +21,10 @@ SKILL_DIRS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --bin-dir)
+      [ $# -ge 2 ] || { echo "Error: --bin-dir requires a value" >&2; exit 1; }
       BIN_DIR="$2"; shift 2 ;;
     --skill-dir)
+      [ $# -ge 2 ] || { echo "Error: --skill-dir requires a value" >&2; exit 1; }
       SKILL_DIRS+=("$2"); shift 2 ;;
     --agents)
       INSTALL_AGENTS=1; shift ;;
@@ -61,7 +63,7 @@ if [ ${#SKILL_DIRS[@]} -gt 0 ]; then
 fi
 
 if [ "$INSTALL_AGENTS" -eq 1 ]; then
-  AGENTS_DST="${HOME}/.claude/agents"
+  AGENTS_DST="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/agents"
   mkdir -p "$AGENTS_DST"
   for agent_file in "$SCRIPT_DIR"/agents/*.md; do
     base="$(basename "$agent_file")"

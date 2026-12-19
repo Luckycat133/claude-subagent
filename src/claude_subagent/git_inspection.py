@@ -14,6 +14,8 @@ def _run_git(target_dir: str, *args: str):
         cwd=target_dir,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=5,
     )
 
@@ -110,16 +112,19 @@ def _parse_shortstat(output: str) -> tuple:
 def snapshot_git_state(target_dir: str):
     """Capture pre-run dirty file signatures {path: (status, mtime_ns, size)} to isolate run deltas."""
     try:
-        proc = _run_git(target_dir, "status", "--porcelain")
+        proc = _run_git(target_dir, "-c", "core.quotepath=false", "status", "--porcelain")
         if proc.returncode != 0:
             return None
+        top_proc = _run_git(target_dir, "rev-parse", "--show-toplevel")
+        stat_root = top_proc.stdout.strip() if (top_proc.returncode == 0 and top_proc.stdout.strip()) else target_dir
         snap = {}
         for line in proc.stdout.splitlines():
             if not line.strip():
                 continue
             status_code = line[:2].strip() or "M"
             path = line[3:].strip() if len(line) > 3 else line[2:].strip()
-            abs_p = os.path.join(target_dir, path)
+            stat_rel = path.split(" -> ", 1)[1] if (("R" in status_code or "C" in status_code) and " -> " in path) else path
+            abs_p = os.path.join(stat_root, stat_rel)
             try:
                 st = os.stat(abs_p)
                 sig = (status_code, st.st_mtime_ns, st.st_size)
