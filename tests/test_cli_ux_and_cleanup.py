@@ -13,10 +13,6 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
 from support import (
     BIN_PATH,
     PARENT_ENV_KEYS,
@@ -26,6 +22,10 @@ from support import (
     run_cli_subprocess,
     temp_environ,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from claude_subagent import cli, sessions, subcommands, telemetry
 
@@ -95,7 +95,8 @@ class CliUxAndCleanupTests(unittest.TestCase):
         os.makedirs(ws_a)
         os.makedirs(ws_b)
         now_utc = datetime.datetime.now(datetime.timezone.utc)
-        ts = lambda m: (now_utc - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def ts(m):
+            return (now_utc - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         sessions.save_registry(ws_a, {"cwd": os.path.realpath(ws_a), "sessions": [
             {"id": 1, "session_id": "s-old", "title": "Old", "status": "completed", "model": "m1", "turns": 2, "updated_at": ts(60)},
@@ -533,6 +534,57 @@ class CliUxAndCleanupTests(unittest.TestCase):
         )
         self.assertNotEqual(inst_bad.returncode, 0)
         self.assertIn("--bin-dir requires a value", inst_bad.stderr)
+
+    def test_negative_nan_inf_cli_flags_exit_2(self):
+        bad_cases = [
+            ["--timeout", "-1", "-p", "hi"],
+            ["--max-output-chars", "-1", "-p", "hi"],
+            ["ps", "--limit", "-1"],
+            ["--budget", "-1", "-p", "hi"],
+            ["--budget", "nan", "-p", "hi"],
+            ["--budget", "inf", "-p", "hi"],
+        ]
+        for argv in bad_cases:
+            proc = run_cli_subprocess(argv, env=self._clean_cli_env(), check=False)
+            self.assertEqual(proc.returncode, 2, msg=f"argv={argv} stdout={proc.stdout} stderr={proc.stderr}")
+
+    def test_broken_pipe_in_cli_main_exits_zero(self):
+        buf = io.StringIO()
+        with patch.object(sys, "argv", ["claude-subagent", "--version"]), \
+                redirect_stdout(buf), \
+                patch("builtins.print", side_effect=BrokenPipeError("pipe closed")):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+            self.assertEqual(ctx.exception.code, 0)
+
+    def test_probe_command_stdout_timeout_returns_none(self):
+        from claude_subagent import configuration
+
+        with patch.object(configuration.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["probe"], timeout=1)):
+            self.assertIsNone(configuration._probe_command_stdout(["probe"], timeout=1))
+
+    def test_recover_session_telemetry_handles_truncated_jsonl(self):
+        projects_root = os.path.join(self.fake_home, ".claude", "projects")
+        sid = "11111111-2222-3333-4444-555555555555"
+        encoded = telemetry._encode_claude_project_dir(os.path.realpath(self.ws_dir))
+        proj_dir = os.path.join(projects_root, encoded)
+        os.makedirs(proj_dir, exist_ok=True)
+        transcript = os.path.join(proj_dir, f"{sid}.jsonl")
+        lines = [
+            json.dumps({"type": "cost-state", "modelUsage": {"claude-sonnet-4-5": {"inputTokens": 10}}}),
+            json.dumps({
+                "type": "assistant",
+                "message": {"model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "working"}]},
+            }),
+            "{\"type\": \"assistant\", \"message\": {\"model\": \"truncated",
+        ]
+        with open(transcript, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+        recovered = telemetry.recover_session_telemetry(self.ws_dir, sid, claude_projects_dir=projects_root)
+        self.assertTrue(recovered.get("exists"))
+        self.assertEqual(recovered.get("model"), "claude-sonnet-4-5")
+        self.assertEqual(recovered.get("num_turns"), 1)
 
 
 if __name__ == "__main__":

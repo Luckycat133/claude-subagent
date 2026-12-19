@@ -1,6 +1,7 @@
 """CLI argument parser and shared option constants for claude-subagent."""
 
 import argparse
+import math
 import os
 
 from . import __version__
@@ -13,6 +14,26 @@ TOOL_PRESETS = {
 PERMISSION_MODES = ["bypassPermissions", "acceptEdits", "default", "plan", "dontAsk", "auto"]
 DELEGATION_MODES = ["proactive", "ask-first", "explicit-only"]
 FOLLOWUP_VERBS = ("send", "reply", "followup", "resume", "fork")
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected non-negative integer, got {value!r}") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"expected non-negative integer, got {value!r}")
+    return parsed
+
+
+def _finite_non_negative_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected finite non-negative number, got {value!r}") from exc
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError(f"expected finite non-negative number, got {value!r}")
+    return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,9 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-R", "--readonly", action="store_true", help="Read-only shorthand (equivalent to --allowed-tools readonly)")
     parser.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort level for this session")
     parser.add_argument("--permission-mode", default=None, choices=PERMISSION_MODES, help="Claude Code permission mode override (default from config or bypassPermissions)")
-    parser.add_argument("--budget", default=None, help="Max budget in USD (e.g. 0.50)")
-    parser.add_argument("--timeout", type=int, default=None, help="Optional command timeout in seconds (default: none / unlimited; pass 0 to disable)")
-    parser.add_argument("--max-output-chars", type=int, default=None, help="Optional cap on delivery report length in chars (default: unlimited)")
+    parser.add_argument("--budget", type=_finite_non_negative_float, default=None, help="Max budget in USD (e.g. 0.50)")
+    parser.add_argument("--timeout", type=_non_negative_int, default=None, help="Optional command timeout in seconds (default: none / unlimited; pass 0 to disable)")
+    parser.add_argument("--max-output-chars", type=_non_negative_int, default=None, help="Optional cap on delivery report length in chars (default: unlimited)")
     parser.add_argument("--allowed-tools", default=None, help="Optional comma-separated tool whitelist or preset ('coding', 'readonly')")
     parser.add_argument("--tools", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--disallowed-tools", default=None, help="Optional comma-separated tools to deny (passed to --disallowedTools)")

@@ -133,10 +133,7 @@ def recover_session_telemetry(
     """Locate Claude Code's native session JSONL (trying worktree_path then cwd) and recover model/turns/activity."""
     if not session_uuid or session_uuid == "N/A":
         return {}
-    if claude_projects_dir:
-        projects_root = claude_projects_dir
-    else:
-        projects_root = os.path.join(get_claude_config_dir(), "projects")
+    projects_root = claude_projects_dir or os.path.join(get_claude_config_dir(), "projects")
     if not os.path.isdir(projects_root):
         return {}
 
@@ -162,8 +159,10 @@ def recover_session_telemetry(
 
     model, num_turns, last_activity = None, 0, None
     try:
-        with open(transcript_path, "r", encoding="utf-8", errors="replace") as stream:
+        with open(transcript_path, encoding="utf-8", errors="replace") as stream:
             for raw_line in stream:
+                if "\"assistant\"" not in raw_line and "\"cost-state\"" not in raw_line:
+                    continue
                 entry = parse_stream_event(raw_line)
                 if not entry:
                     continue
@@ -215,7 +214,11 @@ def is_free_or_local_model(actual_model: str | None = None, provider: str | None
 
 
 def format_metrics(
-    payload: dict, elapsed_sec: float, actual_model: str | None = None, provider: str | None = None, recovered_turns: int | None = None
+    payload: dict,
+    elapsed_sec: float,
+    actual_model: str | None = None,
+    provider: str | None = None,
+    recovered_turns: int | None = None,
 ) -> str:
     """Build concise telemetry snippet: duration, turns, optional cost (omitting fake USD on :free/local)."""
     parts = []

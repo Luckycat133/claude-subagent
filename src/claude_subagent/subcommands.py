@@ -6,7 +6,7 @@ import os
 import sys
 
 from . import __version__
-from .cli_parser import DELEGATION_MODES, PERMISSION_MODES
+from .cli_parser import DELEGATION_MODES, PERMISSION_MODES, _non_negative_int
 from .configuration import (
     NATIVE_CLAUDE_MODEL_ALIASES,
     build_config_payload,
@@ -15,7 +15,11 @@ from .configuration import (
     format_setup_required_message,
 )
 from .process_control import _is_valid_pid
-from .sessions import VALID_SESSION_STATUSES, prune_stale_sessions, validate_session_status
+from .sessions import (
+    VALID_SESSION_STATUSES,
+    prune_stale_sessions,
+    validate_session_status,
+)
 from .telemetry import recover_session_telemetry
 
 
@@ -357,7 +361,7 @@ def handle_sessions(argv: list) -> int:
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--all", dest="show_all", action="store_true", help="Operate across all tracked workspaces")
     parser.add_argument("--status", default=None, help=f"Filter sessions by status ({', '.join(VALID_SESSION_STATUSES)})")
-    parser.add_argument("--limit", type=int, default=None, help="Limit number of sessions displayed (>= 0)")
+    parser.add_argument("--limit", type=_non_negative_int, default=None, help="Limit number of sessions displayed (>= 0)")
     parser.add_argument("--sort", default=None, choices=["id", "recent"], help="Sort sessions (id, recent)")
     parser.add_argument("--prune", action="store_true", help="Reconcile stale dead-PID running sessions before listing")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")

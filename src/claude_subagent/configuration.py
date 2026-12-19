@@ -104,7 +104,7 @@ def _parse_crouter_list(output: str) -> list:
     return providers
 
 
-def _probe_command_stdout(cmd: list, timeout: int = 5):
+def _probe_command_stdout(cmd: list, timeout: float = 5.0):
     """Execute a read-only probe command and return stdout text on exit 0, else None."""
     try:
         proc = subprocess.run(

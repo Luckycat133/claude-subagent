@@ -11,10 +11,6 @@ import time
 import unittest
 from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
 from support import (
     PARENT_ENV_KEYS,
     REPO_ROOT,
@@ -25,6 +21,10 @@ from support import (
     run_cli_subprocess,
     temp_environ,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from claude_subagent import __version__, cli
 

@@ -75,7 +75,7 @@ from .sessions import (
     list_all_sessions,
     load_registry,  # noqa: F401
     make_title,  # noqa: F401
-    prune_stale_sessions,  # noqa: F401
+    prune_stale_sessions,
     record_session,  # noqa: F401
     register_running_session,  # noqa: F401
     resolve_session,  # noqa: F401
@@ -518,7 +518,12 @@ def main(argv=None):
         fork_session=eff_fork, fallback_model=args.fallback_model, json_schema=args.json_schema,
         ephemeral=args.ephemeral, extra_claude_args=extra_claude_args,
     )
-    print(output)
+    try:
+        print(output)
+    except BrokenPipeError:
+        with contextlib.suppress(OSError):
+            sys.stdout.close()
+        sys.exit(0)
     sys.exit(exit_code)
 
 
