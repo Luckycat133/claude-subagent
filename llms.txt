@@ -12,8 +12,9 @@ External AI coding agents and terminal orchestrators cannot share Claude Code's 
 # 1. Universal Agent Skill (via skills.sh)
 npx skills add Luckycat133/claude-subagent
 
-# 2. Python CLI (uv tool or pip)
-uv tool install git+https://github.com/Luckycat133/claude-subagent.git
+# 2. Python CLI (PyPI via uv tool, uvx, or pip)
+uv tool install claude-subagent
+# or: uvx claude-subagent --version / pip install claude-subagent
 
 # 3. Full local install (CLI symlink + detected skill dirs + starter agents)
 git clone https://github.com/Luckycat133/claude-subagent.git && cd claude-subagent && ./install.sh --all

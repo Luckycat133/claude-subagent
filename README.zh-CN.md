@@ -1,5 +1,6 @@
 # claude-subagent
 
+[![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
 [![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
@@ -47,11 +48,14 @@ cd claude-subagent
 ### 2. 安装 CLI
 
 ```bash
-# uv tool（推荐）：
-uv tool install git+https://github.com/Luckycat133/claude-subagent.git
+# uv tool（推荐，直接从 PyPI 安装）：
+uv tool install claude-subagent
+
+# 或免安装临时试跑：
+uvx claude-subagent --version
 
 # 或 pip：
-pip install git+https://github.com/Luckycat133/claude-subagent.git
+pip install claude-subagent
 
 # 或在克隆仓库中创建本地软链接：
 ./install.sh

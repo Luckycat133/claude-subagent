@@ -1,5 +1,6 @@
 # claude-subagent
 
+[![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
 [![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
@@ -68,11 +69,14 @@ Pass `--skill-dir DIR` to install into `DIR/claude-subagent`. Updates stage the 
 ### 2. Install the CLI
 
 ```bash
-# uv tool (recommended):
-uv tool install git+https://github.com/Luckycat133/claude-subagent.git
+# uv tool (recommended, from PyPI):
+uv tool install claude-subagent
+
+# or run one-off without installing:
+uvx claude-subagent --version
 
 # or pip:
-pip install git+https://github.com/Luckycat133/claude-subagent.git
+pip install claude-subagent
 
 # or local symlink from a cloned repo:
 ./install.sh
