@@ -265,6 +265,144 @@ class CliUxAndCleanupTests(unittest.TestCase):
         self.assertEqual(raw_proc.returncode, 1)
         self.assertIn("sid-inc", raw_proc.stdout)
 
+    def test_agent_model_precedence_crouter_provider_override_and_claude_config_dir(self):
+        fake_crouter = make_fake_exec(
+            self.tmp_dir, "crouter",
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"use\" ]; then echo 'openrouter'; exit 0; fi\n"
+            "if [ \"$1\" = \"list\" ]; then\n"
+            "  printf 'PROVIDER STATUS AUTH DEFAULT_MODEL ENDPOINT\\n'\n"
+            "  printf 'ollama local none qwen-local:latest http://127.0.0.1:11435\\n'\n"
+            "  printf 'openrouter ready env openrouter/fallback:free https://openrouter.ai/api\\n'\n"
+            "  exit 0\n"
+            "fi\n"
+            "case \"$*\" in\n"
+            "  *\"--plan\"*)\n"
+            "    if [ \"$1\" = \"openrouter\" ]; then echo '{\"model\":\"planned/openrouter-model\"}'; exit 0; fi\n"
+            "    if [ \"$1\" = \"gemini-web\" ]; then echo '{\"model\":\"gemini-4-neon\"}'; exit 0; fi\n"
+            "    exit 1\n"
+            "    ;;\n"
+            "esac\n"
+            "exit 0\n",
+        )
+
+        # 1. Direct build_command: forwards --model after -- when --agent is set (including via extra args),
+        #    keeps passthrough --model unique and at the tail, and avoids redundant --model without --agent.
+        cmd_agent = cli.build_command(
+            prompt="sync", backend="crouter", provider="openrouter", model="m/explicit",
+            agent="docs-syncer", crouter_path=fake_crouter,
+        )
+        sep = cmd_agent.index("--")
+        self.assertEqual(cmd_agent[:sep], [fake_crouter, "openrouter", "--once", "--model", "m/explicit"])
+        after = cmd_agent[sep + 1:]
+        self.assertIn("--agent", after)
+        self.assertEqual(after[after.index("--model") + 1], "m/explicit")
+
+        cmd_no_agent = cli.build_command(
+            prompt="hi", backend="crouter", provider="openrouter", model="alias-m", crouter_path=fake_crouter,
+        )
+        self.assertNotIn("--model", cmd_no_agent[cmd_no_agent.index("--") + 1:])
+
+        cmd_extra_agent = cli.build_command(
+            prompt="hi", backend="crouter", provider="openrouter", model="m/explicit",
+            crouter_path=fake_crouter, extra_claude_args=["--agent", "docs-syncer"],
+        )
+        after_ea = cmd_extra_agent[cmd_extra_agent.index("--") + 1:]
+        self.assertEqual(after_ea[after_ea.index("--model") + 1], "m/explicit")
+        self.assertEqual(after_ea[-2:], ["--agent", "docs-syncer"])
+
+        for extra_model in (["--model", "user/pin"], ["--model=user/pin"]):
+            cmd_pin = cli.build_command(
+                prompt="hi", backend="crouter", provider="openrouter", model="m/explicit",
+                agent="docs-syncer", crouter_path=fake_crouter, extra_claude_args=extra_model,
+            )
+            after_pin = cmd_pin[cmd_pin.index("--") + 1:]
+            self.assertEqual(sum(1 for t in after_pin if t == "--model" or t.startswith("--model=")), 1)
+            self.assertEqual(after_pin[-len(extra_model):], extra_model)
+
+            cmd_nat_pin = cli.build_command(
+                prompt="hi", backend="native", model="sonnet", crouter_path="",
+                claude_path="claude", extra_claude_args=extra_model,
+            )
+            self.assertEqual(sum(1 for t in cmd_nat_pin if t == "--model" or t.startswith("--model=")), 1)
+            self.assertEqual(cmd_nat_pin[-len(extra_model):], extra_model)
+
+        # 2. execute_subagent resolves crouter --plan (including aliases), list fallback, and active `crouter use`
+        with temp_environ(CLAUDE_SUBAGENT_CROUTER=fake_crouter, CLAUDE_SUBAGENT_NO_CROUTER=None):
+            # --provider openrouter --agent docs-syncer (no -m) -> resolves via --plan
+            rc1, out1 = cli.execute_subagent(
+                prompt="sync", cwd=self.ws_dir, provider="openrouter", agent="docs-syncer", dry_run=True,
+            )
+            self.assertEqual(rc1, 0)
+            d1 = json.loads(out1)
+            self.assertEqual(d1["model"], "planned/openrouter-model")
+            after1 = d1["command"][d1["command"].index("--") + 1:]
+            self.assertEqual(after1[after1.index("--model") + 1], "planned/openrouter-model")
+
+            # --provider gemini-web -m neon --agent docs-syncer -> canonical alias from --plan
+            rc2, out2 = cli.execute_subagent(
+                prompt="sync", cwd=self.ws_dir, provider="gemini-web", model="neon", agent="docs-syncer", dry_run=True,
+            )
+            self.assertEqual(rc2, 0)
+            d2 = json.loads(out2)
+            self.assertEqual(d2["model"], "gemini-4-neon")
+            self.assertEqual(d2["command"][:6], [fake_crouter, "gemini-web", "--once", "--model", "gemini-4-neon", "--"])
+            after2 = d2["command"][6:]
+            self.assertEqual(after2[after2.index("--model") + 1], "gemini-4-neon")
+
+            # --provider ollama --agent docs-syncer (--plan fails -> falls back to `crouter list`)
+            rc3, out3 = cli.execute_subagent(
+                prompt="sync", cwd=self.ws_dir, provider="ollama", agent="docs-syncer", dry_run=True,
+            )
+            self.assertEqual(rc3, 0)
+            d3 = json.loads(out3)
+            self.assertEqual(d3["model"], "qwen-local:latest")
+            after3 = d3["command"][d3["command"].index("--") + 1:]
+            self.assertEqual(after3[after3.index("--model") + 1], "qwen-local:latest")
+
+            # Unconfigured `crouter run` + --agent resolves active provider via `crouter use`
+            rc4, out4 = cli.execute_subagent(
+                prompt="sync", cwd=self.ws_dir, agent="docs-syncer", allow_unconfigured=True, dry_run=True,
+            )
+            self.assertEqual(rc4, 0)
+            d4 = json.loads(out4)
+            self.assertEqual(d4["model"], "planned/openrouter-model")
+            self.assertIn("--model", d4["command"][d4["command"].index("--") + 1:])
+
+            # Explicit passthrough -- --model skips crouter model probe
+            with patch.object(cli, "resolve_crouter_model", side_effect=AssertionError("should not probe")):
+                rc5, out5 = cli.execute_subagent(
+                    prompt="sync", cwd=self.ws_dir, provider="openrouter", agent="docs-syncer",
+                    extra_claude_args=["--model", "manual/pin"], dry_run=True,
+                )
+            self.assertEqual(rc5, 0)
+            d5 = json.loads(out5)
+            after5 = d5["command"][d5["command"].index("--") + 1:]
+            self.assertEqual(after5[-2:], ["--model", "manual/pin"])
+
+        # 3. --provider override without -m does not leak defaultRoute.model into <synthetic> fallback
+        cli.save_config(cli.build_config_payload(backend="crouter", provider="openrouter", model="openrouter/default-m"))
+        fake_fail = make_fake_exec(
+            self.tmp_dir, "claude_syn_override",
+            "#!/bin/sh\nprintf '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"duration_ms\":10,\"num_turns\":1,\"session_id\":\"cccccccc-1111-2222-3333-444444444444\",\"modelUsage\":{\"<synthetic>\":{\"inputTokens\":0}},\"result\":\"429 upstream\"}\\n'\nexit 1\n",
+        )
+        env_fail = self._clean_cli_env(CLAUDE_SUBAGENT_CLAUDE=fake_fail)
+        ov_proc = run_cli_subprocess(["--provider", "claude", "-C", self.ws_dir, "-q", "Test"], env=env_fail, check=False)
+        self.assertEqual(ov_proc.returncode, 1)
+        self.assertIn("claude (upstream error)", ov_proc.stdout)
+        self.assertNotIn("openrouter/default-m", ov_proc.stdout)
+
+        # 4. CLAUDE_CONFIG_DIR is respected by both discover_environment and --role defaults
+        custom_cfg = os.path.join(self.tmp_dir, "custom_claude_dir")
+        os.makedirs(os.path.join(custom_cfg, "agents"), exist_ok=True)
+        with open(os.path.join(custom_cfg, "agents", "workflow-researcher.md"), "w", encoding="utf-8") as f:
+            f.write("---\nname: workflow-researcher\n---\n")
+        with temp_environ(CLAUDE_CONFIG_DIR=custom_cfg, CLAUDE_SUBAGENT_NO_CROUTER="1"):
+            env_info = cli.discover_environment(crouter_path="", claude_path="nonexistent-claude")
+            self.assertIn("workflow-researcher", env_info["agents"])
+            eff_agent, eff_tools = cli._resolve_role_defaults(role="research")
+            self.assertEqual((eff_agent, eff_tools), ("workflow-researcher", None))
+
 
 if __name__ == "__main__":
     unittest.main()

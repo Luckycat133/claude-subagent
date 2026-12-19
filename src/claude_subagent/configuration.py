@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import shutil
 import subprocess
@@ -35,6 +36,11 @@ def _locate_executable(name: str, env_var: str, *, strict_override: bool, fallba
     if _is_executable_file(local_bin):
         return local_bin
     return fallback
+
+
+def get_claude_config_dir() -> str:
+    """Resolve Claude Code config directory (`CLAUDE_CONFIG_DIR` or `~/.claude`)."""
+    return os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or "~/.claude")
 
 
 def get_config_path() -> str:
@@ -113,6 +119,48 @@ def _probe_command_stdout(cmd: list, timeout: int = 5):
         return None
 
 
+def resolve_crouter_model(
+    provider: str | None,
+    model: str | None = None,
+    crouter_path: str | None = None,
+) -> str | None:
+    """Resolve the concrete model ID `crouter` will launch for `provider`/`model` via read-only probes."""
+    resolved_crouter = find_crouter() if crouter_path is None else crouter_path
+    norm_model = (model or "").strip() or None
+    if not _is_executable_file(resolved_crouter):
+        return norm_model
+
+    norm_provider = (provider or "").strip()
+    if norm_provider == "claude":
+        return norm_model
+    if norm_provider in ("", "default", "auto", "native"):
+        use_out = _probe_command_stdout([resolved_crouter, "use"])
+        active = use_out.strip().splitlines()[0].strip() if (use_out and use_out.strip()) else ""
+        if not active or active == "claude" or active.startswith("app/") or any(ch.isspace() for ch in active):
+            return norm_model
+        norm_provider = active
+
+    plan_cmd = [resolved_crouter, norm_provider, "--once"] + (["--model", norm_model] if norm_model else []) + ["--plan"]
+    plan_out = _probe_command_stdout(plan_cmd)
+    if plan_out:
+        try:
+            planned = json.loads(plan_out)
+            if isinstance(planned, dict) and isinstance(planned.get("model"), str) and planned["model"].strip():
+                return planned["model"].strip()
+        except ValueError:
+            pass
+
+    if norm_model:
+        return norm_model
+
+    list_out = _probe_command_stdout([resolved_crouter, "list"])
+    if list_out:
+        for entry in _parse_crouter_list(list_out):
+            if entry["provider"] == norm_provider and entry.get("defaultModel"):
+                return entry["defaultModel"]
+    return None
+
+
 def discover_environment(crouter_path: str | None = None, claude_path: str | None = None) -> dict:
     """Read-only inspection of available Claude CLI, crouter providers/models, agents, and config."""
     resolved_claude = find_claude() if claude_path is None else claude_path
@@ -134,7 +182,7 @@ def discover_environment(crouter_path: str | None = None, claude_path: str | Non
             crouter_info["providers"] = _parse_crouter_list(list_out)
 
     agents = []
-    agents_dir = os.path.expanduser("~/.claude/agents")
+    agents_dir = os.path.join(get_claude_config_dir(), "agents")
     if os.path.isdir(agents_dir):
         agents = [fname[:-3] for fname in sorted(os.listdir(agents_dir)) if fname.endswith(".md")]
 

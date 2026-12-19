@@ -88,6 +88,10 @@ def execute_subagent(
     except ValueError as e:
         return error_result(str(e), f"Error: {e}")
 
+    has_agent = bool(eff_agent) or cli._has_claude_flag(extra_claude_args, "--agent")
+    if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(extra_claude_args, "--model"):
+        eff_model = cli.resolve_crouter_model(eff_provider, eff_model, crouter_path=resolved_crouter) or eff_model
+
     eff_permission_mode = permission_mode or cfg_perm or "bypassPermissions"
     eff_strict_mcp = _resolve_mcp_strictness(with_mcp, strict_mcp, mcp_configs, (config or {}).get("policies") or {})
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
@@ -128,8 +132,7 @@ def execute_subagent(
 
     git_baseline = cli.capture_git_baseline(target_cwd, worktree, prior_worktree_path, head_fn=cli.get_git_head)
     active_prior_wt = git_baseline["active_prior_wt"]
-    cfg_default_model = (config or {}).get("defaultRoute", {}).get("model") if not model else None
-    requested_model = eff_model or cfg_default_model
+    requested_model = eff_model
     initial_model_label = requested_model or prior_model or eff_provider or "default"
 
     pre_reg_id = None

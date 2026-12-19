@@ -6,6 +6,8 @@ import os
 import re
 import shlex
 
+from .configuration import get_claude_config_dir
+
 ANSI_ESCAPE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
 
@@ -134,8 +136,7 @@ def recover_session_telemetry(
     if claude_projects_dir:
         projects_root = claude_projects_dir
     else:
-        cfg_dir = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or "~/.claude")
-        projects_root = os.path.join(cfg_dir, "projects")
+        projects_root = os.path.join(get_claude_config_dir(), "projects")
     if not os.path.isdir(projects_root):
         return {}
 

@@ -32,9 +32,11 @@ from .configuration import (
     format_discovery_report,  # noqa: F401
     format_route_summary,  # noqa: F401
     format_setup_required_message,  # noqa: F401
+    get_claude_config_dir,
     get_config_path,
     load_config,
     reset_config,
+    resolve_crouter_model,  # noqa: F401
     resolve_effective_route,  # noqa: F401
     save_config,
 )
@@ -210,11 +212,15 @@ def _resolve_role_defaults(
         spec = role_map.get(role.strip().lower())
         if spec:
             agent_name, fallback_tools = spec
-            if not eff_agent and os.path.isfile(os.path.expanduser(f"~/.claude/agents/{agent_name}.md")):
+            if not eff_agent and os.path.isfile(os.path.join(get_claude_config_dir(), "agents", f"{agent_name}.md")):
                 eff_agent = agent_name
             elif not eff_tools and fallback_tools:
                 eff_tools = fallback_tools
     return eff_agent, eff_tools
+
+
+def _has_claude_flag(args: list | None, *flags: str) -> bool:
+    return any(tok in flags or any(tok.startswith(f"{flag}=") for flag in flags) for tok in (args or ()))
 
 
 def _append_opt(args_list: list, flag: str, value, *, strip: bool = True):
@@ -314,8 +320,10 @@ def build_command(
         claude_args.extend(["--worktree", worktree.strip()])
 
     _append_opt(claude_args, "--max-budget-usd", budget)
-    if extra_claude_args:
-        claude_args.extend(extra_claude_args)
+
+    norm_model = (model or "").strip() or None
+    has_agent = bool(agent and agent.strip()) or _has_claude_flag(extra_claude_args, "--agent")
+    has_extra_model = _has_claude_flag(extra_claude_args, "--model")
 
     want_native = norm_backend == "native" or norm_provider == "claude"
     if norm_backend == "crouter" and not crouter_usable:
@@ -326,9 +334,13 @@ def build_command(
 
     if crouter_usable and not want_native:
         if norm_provider in ("", "default", "auto", "native"):
-            cmd = [resolved_crouter, "run"] + (["--once", "--model", model] if model else [])
+            cmd = [resolved_crouter, "run"] + (["--once", "--model", norm_model] if norm_model else [])
         else:
-            cmd = [resolved_crouter, norm_provider, "--once"] + (["--model", model] if model else [])
+            cmd = [resolved_crouter, norm_provider, "--once"] + (["--model", norm_model] if norm_model else [])
+        if norm_model and has_agent and not has_extra_model:
+            claude_args.extend(["--model", norm_model])
+        if extra_claude_args:
+            claude_args.extend(extra_claude_args)
         return cmd + ["--"] + claude_args
 
     if norm_provider not in ("", "default", "auto", "native", "claude"):
@@ -337,8 +349,10 @@ def build_command(
             "Omit --provider or pass --provider claude to run native Claude Code directly."
         )
     resolved_claude = find_claude() if claude_path is None else claude_path
-    if model:
-        claude_args.extend(["--model", model])
+    if norm_model and not has_extra_model:
+        claude_args.extend(["--model", norm_model])
+    if extra_claude_args:
+        claude_args.extend(extra_claude_args)
     return [resolved_claude] + claude_args
 
 
