@@ -128,5 +128,9 @@ class SessionSandboxTestCase(unittest.TestCase):
         self.addCleanup(env.stop)
         self.sid = self.DEFAULT_SID
 
+    def reset_registry(self):
+        """Discard synthetic rounds between subtests without ever signalling fixture PIDs."""
+        sessions.save_registry(self.cwd, {"sessions": []})
+
     def entry(self, ref: str = "1"):
         return sessions.resolve_session_entry(self.cwd, ref)

@@ -27,7 +27,7 @@ class SessionAdmissionTests(SessionSandboxTestCase):
     def test_live_leader_or_surviving_group_keeps_original_owner(self):
         for leader, group in ((True, False), (False, True)):
             with self.subTest(leader=leader, group=group):
-                sessions.clear_sessions(self.cwd)
+                self.reset_registry()
                 self.start("first", 101)
                 before = self.entry()
                 with patch.object(sessions, "_is_pid_alive", return_value=leader), \
@@ -39,7 +39,7 @@ class SessionAdmissionTests(SessionSandboxTestCase):
     def test_starting_or_invalid_pid_cannot_be_reclaimed(self):
         for pid in (None, 0, -1, "101", True):
             with self.subTest(pid=pid):
-                sessions.clear_sessions(self.cwd)
+                self.reset_registry()
                 self.start("first", pid)
                 before = self.entry()
                 with patch.object(sessions, "_is_pid_alive") as leader, \
@@ -94,7 +94,7 @@ class SessionAdmissionTests(SessionSandboxTestCase):
     def test_cli_resume_and_continue_fail_before_launch(self):
         for options in ({"resume": "1"}, {"continue_session": True}):
             with self.subTest(options=options):
-                sessions.clear_sessions(self.cwd)
+                self.reset_registry()
                 self.start("first")
                 before = self.entry()
                 with ExitStack() as stack:

@@ -91,6 +91,78 @@ class SessionLifecycleTests(SessionSandboxTestCase):
                         self.assertEqual(out, "")
                         self.assertIn("did not terminate", err)
 
+    def test_clear_preflights_the_whole_batch_before_sending_signals(self):
+        for command in (["clear"], ["sessions", "clear"], ["--clear-sessions"]):
+            for pid in (None, 0, -1, True, "101"):
+                with self.subTest(command=command, pid=pid):
+                    self.reset_registry()
+                    self.start("live")
+                    sessions.register_running_session(self.cwd, "second", "starting", "fake", pid=pid)
+                    before = sessions.load_registry(self.cwd)
+                    with patch.object(sessions, "_is_pid_alive", return_value=True), \
+                            patch.object(sessions, "_terminate_pid_group") as kill:
+                        code, out, err = self._run_cli_capture(command + ["-C", self.cwd, "--json"])
+                    self.assertEqual((code, err), (1, ""))
+                    result = json.loads(out)
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(result["removed"], 0)
+                    self.assertIn("Session #2", result["error"])
+                    kill.assert_not_called()
+                    self.assertEqual(sessions.load_registry(self.cwd), before)
+
+    def test_clear_failed_group_teardown_keeps_all_records(self):
+        self.seed_legacy_running()
+        sessions.record_session(self.cwd, "second", "idle", "fake")
+        before = sessions.load_registry(self.cwd)
+        with patch.object(sessions, "_pgid_alive", return_value=True), \
+                patch.object(sessions, "_terminate_pid_group", return_value=False) as kill:
+            code, out, err = self._run_cli_capture(["clear", "-C", self.cwd])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("did not terminate", err)
+        kill.assert_called_once_with(101, grace_sec=2.0)
+        self.assertEqual(sessions.load_registry(self.cwd), before)
+
+    def test_clear_rechecks_ownership_after_teardown(self):
+        for change in ("append", "reuse-id", "resume"):
+            with self.subTest(change=change):
+                self.reset_registry()
+                self.start("old")
+
+                def terminate(pid, grace_sec, change=change):
+                    sessions.finalize_session(self.cwd, self.sid, "task", "fake", run_token="old")
+                    if change == "reuse-id":
+                        sessions.delete_session(self.cwd, "1")
+                    if change == "resume":
+                        self.start("new", pid=pid)
+                    else:
+                        sessions.record_session(self.cwd, "second", "other", "fake")
+                    self.after = sessions.load_registry(self.cwd)
+                    return True
+
+                with patch.object(sessions, "_is_pid_alive", return_value=True), \
+                        patch.object(sessions, "_terminate_pid_group", side_effect=terminate):
+                    code, out, _ = self._run_cli_capture(["clear", "-C", self.cwd, "--json"])
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out)["removed"], 0)
+                self.assertIn("changed", json.loads(out)["error"])
+                self.assertEqual(sessions.load_registry(self.cwd), self.after)
+
+    def test_clear_allows_same_worker_exit_and_ignores_stale_groups(self):
+        self.start("old")
+        sessions.register_running_session(self.cwd, "second", "stale", "fake", pid=202)
+        sessions.record_session(self.cwd, "third", "idle", "fake")
+
+        def terminate(pid, grace_sec):
+            sessions.finalize_session(self.cwd, self.sid, "task", "fake", run_token="old")
+            return True
+
+        with patch.object(sessions, "_is_pid_alive", side_effect=lambda pid: pid == 101), \
+                patch.object(sessions, "_terminate_pid_group", side_effect=terminate) as kill:
+            self.assertEqual(sessions.clear_sessions(self.cwd), 3)
+            kill.assert_called_once_with(101, grace_sec=2.0)
+        self.assertEqual(sessions.load_registry(self.cwd)["sessions"], [])
+        self.assertEqual(sessions.clear_sessions(self.cwd), 0)
+
     def test_pending_pid_stop_preserves_round_until_pid_is_attached(self):
         for pid in (None, 0, -1, "101", True):
             with self.subTest(pid=pid):
@@ -135,7 +207,7 @@ class SessionLifecycleTests(SessionSandboxTestCase):
         for command in (["rm", "1"], ["--delete-session", "1"]):
             for pid in (None, 0, -1, "101", True):
                 with self.subTest(command=command, pid=pid):
-                    sessions.clear_sessions(self.cwd)
+                    self.reset_registry()
                     self.start("pending", pid=pid)
                     before = self.entry()
                     with patch.object(cli, "_is_pid_alive") as alive, \
@@ -182,7 +254,7 @@ class SessionLifecycleTests(SessionSandboxTestCase):
     def test_delete_cli_preserves_round_resumed_during_termination(self):
         for command in (["rm", "1"], ["--delete-session", "1"]):
             with self.subTest(command=command):
-                sessions.clear_sessions(self.cwd)
+                self.reset_registry()
                 self.start("old")
 
                 def terminate(pid, grace_sec):
@@ -260,7 +332,7 @@ class SessionLifecycleTests(SessionSandboxTestCase):
     def test_cli_binds_pid_and_all_finalize_paths_to_original_round(self):
         for exit_path in ("result", "launch_error", "unexpected_error"):
             with self.subTest(exit_path=exit_path):
-                sessions.clear_sessions(self.cwd)
+                self.reset_registry()
                 self.seed_legacy_running()
 
                 def run_fake(cmd, cwd, timeout, on_line, on_start, exit_path=exit_path):
@@ -346,7 +418,7 @@ class SessionLifecycleTests(SessionSandboxTestCase):
 
     def test_concurrent_stale_worker_pid_finalize_and_new_round_interleaving(self):
         for round_idx in range(10):
-            sessions.clear_sessions(self.cwd)
+            self.reset_registry()
             old_tok = f"old-{round_idx}"
             new_tok = f"new-{round_idx}"
             self.start(old_tok, pid=101)

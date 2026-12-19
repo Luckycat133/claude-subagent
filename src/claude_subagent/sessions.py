@@ -287,16 +287,37 @@ def get_sessions_text(
 
 
 def clear_sessions(cwd: str) -> int:
-    """Terminate any live running session process groups and clear recorded sessions for `cwd`."""
-    for entry in get_sessions_data(cwd):
-        pid = entry.get("pid")
-        if entry.get("status") == "running" and _is_valid_pid(pid) and _is_round_still_active(pid):
-            _terminate_pid_group(pid, grace_sec=2.0)
+    """Clear the observed batch or raise SessionBusyError without deleting any records."""
+    observed = load_registry(cwd)["sessions"]
+    # A pending launch anywhere in the batch is reason to stop before sending any signals.
+    for entry in observed:
+        if entry.get("status") == "running" and not _is_valid_pid(entry.get("pid")):
+            raise SessionBusyError(f"Session #{entry['id']} has no registered valid PID; records preserved")
+
+    # Workers may finalize under the registry lock as their process groups exit.
+    for entry in observed:
+        ok, _, _, error = _teardown_running_entry(
+            entry, invalid_pid_suffix="records preserved", failed_term_suffix="records preserved",
+        )
+        if not ok:
+            raise SessionBusyError(error)
+
+    def _unchanged_or_finished(row: dict, old: dict) -> bool:
+        return row == old or (
+            old.get("status") == "running"
+            and row.get("status") in ("completed", "failed", "interrupted", "stopped")
+            and row.get("id") == old.get("id")
+            and _same_round(row, old)
+        )
 
     def _clear(reg: dict):
-        count = len(reg.get("sessions", []))
+        current = reg["sessions"]
+        if len(current) != len(observed) or not all(
+            _unchanged_or_finished(row, old) for row, old in zip(current, observed)
+        ):
+            raise SessionBusyError("Sessions changed while clearing; current records preserved")
         reg["sessions"] = []
-        return True, count
+        return bool(current), len(current)
 
     return _mutate_registry(cwd, _clear)
 

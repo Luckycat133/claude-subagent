@@ -330,7 +330,10 @@ def _cmd_delete(target_cwd: str, target: str | None, as_json: bool) -> int:
 def _cmd_clear(target_cwd: str, as_json: bool) -> int:
     from . import cli
 
-    removed = cli.clear_sessions(target_cwd)
+    try:
+        removed = cli.clear_sessions(target_cwd)
+    except cli.SessionBusyError as error:
+        return cli._print_cli_error(str(error), as_json=as_json, extra={"cwd": target_cwd, "removed": 0})
     if as_json:
         print(cli._dump_json({"ok": True, "cwd": target_cwd, "removed": removed}))
     else:
