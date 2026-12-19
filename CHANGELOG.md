@@ -2,6 +2,14 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- Configured `[tool.ruff]` and `[tool.ruff.lint]` in `pyproject.toml` (`line-length = 120`, Python 3.9 target, `E`/`F`/`W`/`I`/`B`/`UP`/`SIM`), added `.ruff_cache/` to `.gitignore`, and cleared `ruff` errors in `tests/support.py` and owned CLI/config/telemetry/test files.
+- Hardened `.github/workflows/ci.yml` and `.github/workflows/publish.yml` with workflow `concurrency`, `timeout-minutes: 15`, and a lint/shellcheck step in CI.
+- Added CLI/config/telemetry/install regression tests in `tests/test_cli_ux_and_cleanup.py` and `tests/test_install_skill.py`.
+- Clarified `--role review` (`workflow-reviewer`) read-only tool limits (`Read, Glob, Grep`, no `Bash`) vs. `--allowed-tools Read,Glob,Grep,Bash` in `skills/claude-subagent/references/recipes-and-flags.md`.
+
 ## [0.4.3] - 2026-12-20
 
 ### Added
