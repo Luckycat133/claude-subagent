@@ -1,7 +1,7 @@
 # claude-subagent
 
 [![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
-[![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.2-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
@@ -158,7 +158,7 @@ claude-subagent rm 1 -C /path/to/repo
 | `claude-subagent setup` | Discover routes & persist default config | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--strict-mcp-default`, `--with-mcp-default`, `--replace`, `--json` |
 | `claude-subagent config <action>` | Inspect or reset persisted config (`show`, `path`, `reset`) | — |
 
-For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`) and environment variables, see [Recipes & Flags](skills/claude-subagent/references/recipes-and-flags.md).
+For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`) and environment variables, see [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md).
 
 ## Project Layout (`Skill + CLI`)
 
@@ -184,4 +184,4 @@ python3 -m unittest discover -s tests -v
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)

@@ -2,6 +2,18 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.4.2] - 2026-12-19
+
+### Changed
+- **Packaging & CI modernization**: migrated `pyproject.toml` to PEP 639 (`license = "MIT"`, `license-files = ["LICENSE"]`, `setuptools>=77.0.3`, removing deprecated license classifier), upgraded `publish.yml` artifact actions (`upload-artifact@v7.0.2`, `download-artifact@v8.0.2`) to eliminate Node.js 20 deprecation warnings, converted remaining relative links in `README.md` and `README.zh-CN.md` to absolute GitHub URLs for PyPI rendering, and updated `skills/claude-subagent/SKILL.md` to install from PyPI (`uv tool install claude-subagent` / `uvx claude-subagent`).
+
+### Fixed
+- **`rm latest` / `close latest` / `sessions delete latest` deletion**: `_cmd_delete` now rejects synthetic non-registry entries (`id is None`) and passes `str(entry["id"])` to `delete_session(...)` with `expected_entry`, preventing `rm latest` from terminating a running worker and then failing to remove its record.
+- **UTF-8 decode resilience on subprocess pipes**: pass `encoding="utf-8", errors="replace"` in `run_subprocess_streaming`, `_run_git`, and `_probe_command_stdout` so invalid UTF-8 bytes or `LC_ALL=C` locales never crash the stream reader thread or drop the final JSON result.
+- **Git subdirectory & rename delta tracking**: `snapshot_git_state` resolves `git rev-parse --show-toplevel` as the `os.stat` base, passes `-c core.quotepath=false`, and handles `old -> new` rename targets so `-C <repo>/subdir` accurately detects run-delta edits.
+- **`send` / `fork` trailing `-r` / `-c` flag order**: scan all tokens before `"--"` when checking for explicit `-r`/`--resume`/`-c` so `claude-subagent send "msg" -r 1` no longer consumes the prompt as the session ID.
+- **`show <unknown-uuid>`, relative `CLAUDE_SUBAGENT_CONFIG`, idle `stop`, JSON errors & `install.sh`**: `show` returns exit `1` for nonexistent long UUIDs without a native transcript; `_file_lock` and `_write_json_atomic` resolve `os.path.abspath` parent directories for bare relative filenames; `stop` leaves already-idle sessions untouched without bumping `updated_at`; `setup --scenario` errors and non-`SETUP_REQUIRED` runner `RuntimeError`s respect `--json`; `install.sh` honors `CLAUDE_CONFIG_DIR` for starter agents and validates missing `--bin-dir`/`--skill-dir` values.
+
 ## [0.4.1] - 2026-12-19
 
 ### Added

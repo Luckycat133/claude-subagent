@@ -1,12 +1,12 @@
 # claude-subagent
 
 [![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
-[![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)](CHANGELOG.md)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.4.2-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
 
-[English](README.md) | 简体中文 | [llms.txt](llms.txt)
+[English](https://github.com/Luckycat133/claude-subagent/blob/main/README.md) | 简体中文 | [llms.txt](https://github.com/Luckycat133/claude-subagent/blob/main/llms.txt)
 
 **`claude-subagent` 是纯 Python 3.9+ 标准库实现的无头 Claude Code 子代理运行器与通用 Agent Skill（`Skill + CLI`），为外部 AI 编程代理与终端编排器提供持久化会话、上下文隔离与 Git Worktree 隔离能力。**
 
@@ -14,7 +14,7 @@
 
 开箱适配 **Antigravity**、**Codex**、**Cursor**、**Windsurf**、**Gemini CLI**、**OpenClaw** 与 **Cline**；**零常驻 MCP Token 负担**，**零第三方 Python 依赖**（Claude Code 本身已内置原生 `Agent` 子代理，因此 Skill 主要面向外部编排端提供）。
 
-![claude-subagent 终端工作流演示](docs/assets/demo.svg)
+![claude-subagent 终端工作流演示](https://raw.githubusercontent.com/Luckycat133/claude-subagent/main/docs/assets/demo.svg)
 
 ## 核心特性
 
@@ -137,7 +137,7 @@ claude-subagent rm 1 -C /path/to/repo
 | `claude-subagent setup` | 探测模型并持久化默认配置 | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--strict-mcp-default`, `--with-mcp-default`, `--replace`, `--json` |
 | `claude-subagent config <action>` | 查看或重置持久化配置（`show`, `path`, `reset`） | — |
 
-完整参数（`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`）与环境变量见 [Recipes & Flags](skills/claude-subagent/references/recipes-and-flags.md)。
+完整参数（`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`）与环境变量见 [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md)。
 
 ## 项目结构（`Skill + CLI`）
 
@@ -158,4 +158,4 @@ python3 -m unittest discover -s tests -v
 
 ## 开源协议
 
-[MIT](LICENSE)
+[MIT](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)

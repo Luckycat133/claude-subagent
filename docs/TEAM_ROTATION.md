@@ -104,3 +104,8 @@ At rotation time, each outgoing owner leaves a concise handoff note (10 lines ma
 - **Rotation (`v0.4.0` -> `v0.4.1`)**: `dev-core` <- Sprint 1 `qa-verifier` | `qa-verifier` <- Sprint 1 `dev-core` | `ops-lead` <- Sprint 1 `promo-growth` | `promo-growth` <- Sprint 1 `ops-lead`.
 - **Scope**: Port `clear` concurrency guard (`03ef554`), clean `skills.sh` discovery (`--list` -> `claude-subagent` only), add `docs/assets/demo.svg`, bump `v0.4.1`, PyPI OIDC/token readiness audit, and high-intent distribution (Reddit reply, Awesome-list PRs, Show HN draft).
 - **Exit Gate**: Sprint 2 QA passed (`65/65` offline tests, `skills add --list` = 1 skill, `demo.svg` visual/XML audit, PyPI wheel/sdist `twine check` pass, superseded remote branches pruned post-`v0.4.1`).
+
+### Sprint 3 Rotation Log (`v0.4.2`)
+- **Rotation (`v0.4.1` -> `v0.4.2`)**: `dev-core` <- Sprint 2 `promo-growth` | `qa-verifier` <- Sprint 2 `ops-lead` | `ops-lead` <- Sprint 2 `qa-verifier` | `promo-growth` <- Sprint 2 `dev-core`.
+- **Scope**: Adversarial bug hunt & fixes (`rm latest`, UTF-8 subprocess decode resilience, git subdir/rename delta stat, `send`/`fork` trailing `-r`/`-c`, `show <unknown-uuid>`, relative `CLAUDE_SUBAGENT_CONFIG`, idle `stop` noop, `--json` error parity, `install.sh` `CLAUDE_CONFIG_DIR`), PEP 639 packaging + Node 24 Actions pins, absolute PyPI README links, and `SKILL.md` PyPI install sync.
+- **Exit Gate**: `68/68` offline tests, `py_compile`, zero-warning `uv build` + `twine check`, `skills add --list` = 1 skill, pending Sprint 3 independent QA sign-off.
