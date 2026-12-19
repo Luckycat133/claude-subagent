@@ -1,6 +1,6 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
@@ -12,6 +12,8 @@
 不依赖任何第三方路由工具，**直接调用原生 `claude` CLI 即可运行**；如果搭配 [`crouter`](https://github.com/Luckycat133/crouter)（自动附带 `--once`），可无缝支持多供应商、本地 Ollama 或免费模型路由。
 
 开箱适配 **Antigravity**、**Codex**、**Cursor**、**Windsurf**、**Gemini CLI**、**OpenClaw** 与 **Cline**；**零常驻 MCP Token 负担**，**零第三方 Python 依赖**（Claude Code 本身已内置原生 `Agent` 子代理，因此 Skill 主要面向外部编排端提供）。
+
+![claude-subagent 终端工作流演示](docs/assets/demo.svg)
 
 ## 核心特性
 
@@ -112,6 +114,8 @@ claude-subagent rm 1 -C /path/to/repo
 ```
 
 只有确认进程组完全退出后，`stop` 和 `rm` 才返回成功；若 PID 尚未登记或终止失败，则返回非零退出码（`--json` 中 `ok:false`）并保留会话记录。重试前请先执行 `show <id>` 核对状态。
+
+`clear` 会在发送停止信号前检查整个工作区。若有 PID 尚未登记、进程组未确认退出，或停止期间会话增减、轮次发生变化，则不删除任何记录，返回非零退出码（JSON：`ok:false`，`removed:0`）。部分进程可能已停止，重试前请先查看 `ps`。
 
 ## CLI 快速参考
 

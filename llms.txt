@@ -1,6 +1,6 @@
 # claude-subagent
 
-> Headless Claude Code subagent runner (`v0.4.0`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated, context-shielding subagent pool for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with zero permanent MCP overhead and zero third-party Python dependencies.
+> Headless Claude Code subagent runner (`v0.4.1`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated, context-shielding subagent pool for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with zero permanent MCP overhead and zero third-party Python dependencies.
 
 ## What It Solves
 
@@ -21,7 +21,7 @@ git clone https://github.com/Luckycat133/claude-subagent.git && cd claude-subage
 
 Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crouter` for multi-provider/Ollama/OpenRouter routing via `--once`).
 
-## Core `v0.4.0` CLI Verbs & Setup
+## Core `v0.4.1` CLI Verbs & Setup
 
 - `claude-subagent setup --discover` — inspect available `claude` CLI, optional `crouter` providers/models, and local agents
 - `claude-subagent setup --backend native --provider claude --delegation-mode proactive` — persist default route and policies (`~/.config/claude-subagent/config.json`)
@@ -41,13 +41,13 @@ Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crou
 - **Target-workspace session binding**: `-C` / `--cwd` / `--workspace` canonicalized via `realpath` scopes numbered sessions (`#1`, `#2`, `-c`, `send`, `fork`, `ps`, `stop`) identically across IDEs.
 - **Native Claude Code transcript persistence**: passes pre-assigned `--session-id` by default (skip with `--ephemeral`) so native Claude Code JSONL transcripts and crash recovery work out of the box.
 - **Git worktree isolation**: `-w` / `--worktree [branch]` isolates parallel writes, preserves `worktree_path` across resumes, and reports run-delta git changes.
-- **Atomic active-round admission & process-group teardown**: concurrent resume/continue of an active or starting round is atomically rejected before launching a duplicate worker; `stop` / `rm` escalates `SIGINT -> SIGTERM -> SIGKILL` across the full process group and confirms exit before reporting success.
+- **Atomic active-round admission & process-group teardown**: concurrent resume/continue of an active or starting round is atomically rejected before launching a duplicate worker; `stop` / `rm` / `clear` verify process-group exit and round ownership before modifying or clearing records.
 
 ## Documentation & Source Index
 
 - [README (English)](README.md): Overview, installation, quick start, CLI reference, and project layout.
 - [README (简体中文)](README.zh-CN.md): Chinese documentation and CLI reference.
-- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.4.0`).
+- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.4.1`).
 - [Agent Skill](skills/claude-subagent/SKILL.md): Concise orchestration rules, setup preflight, and verification workflow.
 - [Team Topologies](skills/claude-subagent/references/team-topologies.md): Minimal effective team patterns and brief contract.
 - [Exception Handling](skills/claude-subagent/references/exception-handling.md): Recovery playbook for active-round locks, timeouts, and interrupted sessions.

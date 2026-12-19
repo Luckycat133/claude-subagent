@@ -2,6 +2,19 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.4.1] - 2026-12-19
+
+### Added
+- **Animated terminal workflow demo & team rotation protocol**: added a lightweight pure-SVG/CSS terminal demo (`docs/assets/demo.svg`) embedded in `README.md` and `README.zh-CN.md`, and documented the 4-role rotation, direct management protocol, and anti-spam cadence guardrails in `docs/TEAM_ROTATION.md`.
+
+### Changed
+- **Clean skill discovery (`skills.sh`)**: removed unused maintainer-only skill copies (`github-release`, `python-pypi-package-builder`) from `.agents/skills/` and `.claude/skills/` so `npx skills add Luckycat133/claude-subagent --list` exposes only `claude-subagent`.
+
+### Fixed
+- **Batch-safe `clear` / `clear_sessions`**: preflight pending PIDs across the entire workspace before signalling any worker, confirm process-group teardown off lock, and re-verify session ownership under the exclusive lock before clearing—preserving all records and returning nonzero (`ok:false`, `removed:0` in `--json`) when any PID is unconfirmed, a process group survives, or sessions change concurrently.
+- **`--agent` + `crouter` model precedence**: forward canonical `--model` after `--` on `crouter` routes whenever `--agent` is active (resolved read-only via `crouter --plan` with `list`/`use` fallbacks), preventing hardcoded agent frontmatter `model:` from overriding `--provider`/`-m` routes while avoiding duplicate passthrough `-- --model`.
+- **`--provider` override labels & `CLAUDE_CONFIG_DIR` parity**: stopped `--provider` overrides without `-m` from leaking `defaultRoute.model` into stderr banners or `<synthetic>` error labels, and unified `get_claude_config_dir()` across discovery, `--role` lookup, and transcript recovery.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

@@ -1,17 +1,19 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](CHANGELOG.md)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.4.1-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
 
-English | [简体中文](README.zh-CN.md) | [llms.txt](llms.txt)
+English | [简体中文](https://github.com/Luckycat133/claude-subagent/blob/main/README.zh-CN.md) | [llms.txt](https://github.com/Luckycat133/claude-subagent/blob/main/llms.txt)
 
 **`claude-subagent` is a Python 3.9+ stdlib-only CLI and universal Agent Skill (`Skill + CLI`) that turns Claude Code into a persistent, worktree-isolated, context-shielding subagent pool for external AI coding agents and terminal orchestrators.**
 
 Works standalone with **native Claude Code** (`claude` in `PATH`)—no extra routing tool required. Optionally pairs with [`crouter`](https://github.com/Luckycat133/crouter) (`--once`) for multi-provider, local Ollama, or free-tier model routing.
 
 Built for **Antigravity**, **Codex**, **Cursor**, **Windsurf**, **Gemini CLI**, **OpenClaw**, and **Cline** with **zero permanent MCP server overhead** and **zero third-party Python dependencies**. (Claude Code already has built-in `Agent` subagents, so the Skill targets external orchestrators.)
+
+![claude-subagent terminal workflow demo](https://raw.githubusercontent.com/Luckycat133/claude-subagent/main/docs/assets/demo.svg)
 
 ```text
           +--------------------------------------------------+
@@ -133,6 +135,8 @@ claude-subagent rm 1 -C /path/to/repo
 ```
 
 `stop` and `rm` report success only after process-group exit is confirmed; if a PID is unconfirmed or termination fails, they return a nonzero exit code (`ok:false` in `--json`) and preserve the session record. Inspect `show <id>` before retrying.
+
+`clear` checks the entire workspace for pending launches before signalling workers. If any PID is unconfirmed, a process group survives, or the set of rounds changes during shutdown, no records are removed (nonzero exit; JSON: `ok:false`, `removed:0`). Some workers may already have stopped. Inspect `ps` before retrying.
 
 ## Quick Reference
 

@@ -99,3 +99,8 @@ At rotation time, each outgoing owner leaves a concise handoff note (10 lines ma
 - [ ] **Carryover & Risks**: Unmerged branches, deferred P2 items, or pending manual gates (e.g., 2FA, publish approval, branch deletion).
 - [ ] **Top Next Action**: 1–2 concrete priorities for the incoming owner so Sprint N+1 starts without discovery lag.
 - [ ] **Clean Workspace**: `git status --short` is clean, temporary `-w` worktrees are removed, and no stray local scratch artifacts remain in the repo.
+
+### Sprint 2 Rotation Log (`v0.4.1`)
+- **Rotation (`v0.4.0` -> `v0.4.1`)**: `dev-core` <- Sprint 1 `qa-verifier` | `qa-verifier` <- Sprint 1 `dev-core` | `ops-lead` <- Sprint 1 `promo-growth` | `promo-growth` <- Sprint 1 `ops-lead`.
+- **Scope**: Port `clear` concurrency guard (`03ef554`), clean `skills.sh` discovery (`--list` -> `claude-subagent` only), add `docs/assets/demo.svg`, bump `v0.4.1`, PyPI OIDC/token readiness audit, and high-intent distribution (Reddit reply, Awesome-list PRs, Show HN draft).
+- **Exit Gate**: Sprint 2 QA passed (`65/65` offline tests, `skills add --list` = 1 skill, `demo.svg` visual/XML audit, PyPI wheel/sdist `twine check` pass, superseded remote branches pruned post-`v0.4.1`).
