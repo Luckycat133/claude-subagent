@@ -1,7 +1,7 @@
 # claude-subagent
 
 [![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
-[![Version](https://img.shields.io/badge/version-0.4.2-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.3-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
@@ -145,8 +145,8 @@ claude-subagent rm 1 -C /path/to/repo
 |---|---|
 | `src/claude_subagent/` | Python CLI、参数解析、子命令、会话注册表、Git Worktree 检测与遥测恢复（仅标准库） |
 | `bin/claude-subagent` | 可执行入口 |
-| `skills/claude-subagent/SKILL.md` | 通用 Agent Skill（首次配置检查、主动派工与验收规范） |
-| `skills/claude-subagent/references/` | 团队拓扑、异常恢复与完整参数参考文档 |
+| `skills/claude-subagent/SKILL.md` | 通用 Agent Skill（团队/Swarm 分工、强弱模型分级提示与授权优先选模规范） |
+| `skills/claude-subagent/references/` | 团队与 Swarm 拓扑、强弱模型提示模板、异常恢复与完整参数参考文档 |
 | `agents/workflow-*.md` | 可选预设角色（`workflow-researcher`、`workflow-implementer`、`workflow-reviewer`） |
 | `tests/` | 离线确定性单元测试与集成测试 |
 

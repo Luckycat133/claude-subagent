@@ -16,7 +16,7 @@ Scope: src/auth/errors.py, src/auth/middleware.py, tests/test_auth_errors.py.
 Verification: pytest tests/test_auth_errors.py -q
 EOF
 
-# Freely override model per call (saved default stays intact):
+# One-shot model/provider override (only when user-requested/approved; saved default stays intact):
 claude-subagent models                                      # list default, native aliases & crouter models
 claude-subagent -m sonnet "Review complex race condition."  # auto-routes to native claude
 claude-subagent -m deepseek/deepseek-r1:free "Analyze bug." # inherits persisted openrouter provider

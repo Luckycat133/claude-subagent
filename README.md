@@ -1,7 +1,7 @@
 # claude-subagent
 
 [![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
-[![Version](https://img.shields.io/badge/version-0.4.2-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.3-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
@@ -169,8 +169,8 @@ For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-mod
 | `src/claude_subagent/sessions.py` | Workspace session registry, lifecycle transitions, and display |
 | `src/claude_subagent/file_storage.py`, `process_control.py` | Shared atomic persistence, file locks, and process-group shutdown |
 | `bin/claude-subagent` | Executable entrypoint |
-| `skills/claude-subagent/SKILL.md` | Universal Agent Skill (setup preflight, proactive team planning, briefing rules) |
-| `skills/claude-subagent/references/team-topologies.md` | Minimal effective topologies & concise brief contract |
+| `skills/claude-subagent/SKILL.md` | Universal Agent Skill (team/swarm planning, strong-vs-weak prompting, consent-first model tiering) |
+| `skills/claude-subagent/references/team-topologies.md` | Team/swarm topologies, strong vs. weak/local prompt templates & consent-first model tiering |
 | `skills/claude-subagent/references/exception-handling.md` | Structured recovery playbook (active-round contention, timeouts, outages) |
 | `skills/claude-subagent/references/recipes-and-flags.md` | Complete flag, setup, and environment reference |
 | `agents/workflow-*.md` | Optional starter Claude Code roles (`workflow-researcher`, `workflow-implementer`, `workflow-reviewer`) |

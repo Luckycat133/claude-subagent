@@ -2,6 +2,12 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.4.3] - 2026-12-20
+
+### Added
+- **Team/swarm planning, adaptive prompting & consent-first model tiering in Agent Skill**: upgraded `skills/claude-subagent/SKILL.md` and `skills/claude-subagent/references/team-topologies.md` with official Anthropic/Claude Code multi-agent guidance (single-loop default & anti-sprawl gate, zero-context-inheritance briefing, single-writer worktree isolation, 5 team/swarm & rotation topologies), explicit **strong frontier/reasoning vs. weak/small/local model prompt templates** (concise goal-and-constraint briefs vs. narrow step-by-step scaffolding), and **cost/time-aware model tiering paired with a strict non-override user-consent guard** (never silently switch models or spend unapproved budget; propose one-shot `-m`/`--provider` overrides for user approval first).
+- **Multi-turn proxy/web tool-degradation recovery**: expanded `skills/claude-subagent/references/exception-handling.md` to diagnose mid-session tool-call degradation on emulated/proxy routes without blindly retrying or silently switching models.
+
 ## [0.4.2] - 2026-12-19
 
 ### Changed
