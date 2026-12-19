@@ -8,6 +8,7 @@ workflows. Zero external dependencies (Python 3.9+ stdlib only).
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import sys
@@ -28,7 +29,6 @@ from .configuration import (
     discover_environment,  # noqa: F401
     find_claude,
     find_crouter,
-    format_crouter_provider_lines,  # noqa: F401
     format_discovery_report,  # noqa: F401
     format_route_summary,  # noqa: F401
     format_setup_required_message,  # noqa: F401
@@ -71,9 +71,9 @@ from .sessions import (
     get_sessions_data,
     get_sessions_text,  # noqa: F401
     list_all_sessions,
-    list_sessions,
     load_registry,  # noqa: F401
     make_title,  # noqa: F401
+    prune_stale_sessions,  # noqa: F401
     record_session,  # noqa: F401
     register_running_session,  # noqa: F401
     resolve_session,  # noqa: F401
@@ -98,9 +98,9 @@ from .telemetry import (
     extract_actual_model,  # noqa: F401
     format_delivery_report,  # noqa: F401
     format_metrics,  # noqa: F401
+    is_free_or_local_model,  # noqa: F401
     parse_stream_event,  # noqa: F401
     recover_session_telemetry,  # noqa: F401
-    recover_transcript_with_worktree,  # noqa: F401
     render_run_output,  # noqa: F401
     truncate_error,  # noqa: F401
 )
@@ -133,10 +133,10 @@ __all__ = [
     "handle_sessions",
     "handle_setup",
     "list_all_sessions",
-    "list_sessions",
     "load_config",
     "main",
     "normalize_workspace",
+    "prune_stale_sessions",
     "reset_config",
     "resolve_json_schema_input",
     "resolve_prompt_input",
@@ -342,9 +342,77 @@ def build_command(
     return [resolved_claude] + claude_args
 
 
+_DISPATCH_VERBS = frozenset({
+    "setup", "config", "models", "doctor", "sessions",
+    "list", "ps", "clear", "show", "stop", "rm", "close",
+    "run", *FOLLOWUP_VERBS,
+})
+
+
+@functools.lru_cache(maxsize=1)
+def _parser_flag_kinds() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    bool_flags, value_flags, optional_flags = set(), set(), set()
+    for action in build_parser()._actions:
+        if not action.option_strings:
+            continue
+        target = bool_flags if action.nargs == 0 else (optional_flags if action.nargs == "?" else value_flags)
+        target.update(action.option_strings)
+    return frozenset(bool_flags), frozenset(value_flags), frozenset(optional_flags)
+
+
+def _scan_first_positional(tokens: list, *, stop_on_verbs: frozenset = frozenset()) -> tuple[int | None, list[int]]:
+    """Walk past registered CLI flags and return `(first_positional_idx, bare_optional_indices)`."""
+    bool_flags, value_flags, optional_flags = _parser_flag_kinds()
+    i, n, bare_opt = 0, len(tokens), []
+    while i < n:
+        tok = tokens[i]
+        if tok == "--" or tok in ("-h", "--help", "-V", "--version"):
+            return None, bare_opt
+        if tok.startswith("--") and "=" in tok:
+            if tok.split("=", 1)[0] in (value_flags | optional_flags):
+                i += 1
+                continue
+            return None, bare_opt
+        if tok in bool_flags:
+            i += 1
+        elif tok in value_flags:
+            if i + 1 >= n:
+                return None, bare_opt
+            i += 2
+        elif tok in optional_flags:
+            if i + 1 < n and not tokens[i + 1].startswith("-") and tokens[i + 1] not in stop_on_verbs:
+                i += 2
+            else:
+                bare_opt.append(i)
+                i += 1
+        elif tok.startswith("-"):
+            return None, bare_opt
+        else:
+            return i, bare_opt
+    return None, bare_opt
+
+
+def _extract_leading_verb(raw_argv: list) -> tuple[str | None, list]:
+    """Find a subcommand verb even when registered CLI flags precede it."""
+    pos_idx, bare_opt = _scan_first_positional(raw_argv, stop_on_verbs=_DISPATCH_VERBS)
+    if pos_idx is None or raw_argv[pos_idx] not in _DISPATCH_VERBS:
+        return None, list(raw_argv)
+    tok = raw_argv[pos_idx]
+    leading, trailing = list(raw_argv[:pos_idx]), list(raw_argv[pos_idx + 1:])
+    if bare_opt:
+        bare_set = set(bare_opt)
+        leading = [t for idx_l, t in enumerate(leading) if idx_l not in bare_set]
+        bare_tokens = [raw_argv[idx_l] for idx_l in bare_opt]
+        if "--" in trailing:
+            sep = trailing.index("--")
+            return tok, leading + trailing[:sep] + bare_tokens + trailing[sep:]
+        return tok, leading + trailing + bare_tokens
+    return tok, leading + trailing
+
+
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    verb = raw_argv[0] if raw_argv else None
+    verb, verb_rest = _extract_leading_verb(raw_argv)
 
     direct_handlers = {
         "setup": handle_setup,
@@ -354,23 +422,31 @@ def main(argv=None):
         "sessions": handle_sessions,
     }
     if verb in direct_handlers:
-        sys.exit(direct_handlers[verb](raw_argv[1:]))
+        sys.exit(direct_handlers[verb](verb_rest))
     if verb in ("list", "ps"):
-        sys.exit(handle_sessions(["list"] + raw_argv[1:]))
+        sys.exit(handle_sessions(["list"] + verb_rest))
     if verb == "clear":
-        sys.exit(handle_sessions(["clear"] + raw_argv[1:]))
+        sys.exit(handle_sessions(["clear"] + verb_rest))
 
     target_verbs = {"show": "show", "stop": "stop", "rm": "delete", "close": "delete"}
     if verb in target_verbs:
-        sys.exit(_handle_target_verb(target_verbs[verb], raw_argv[1:]))
+        sys.exit(_handle_target_verb(target_verbs[verb], verb_rest, verb_name=verb))
 
     sub_verb = None
     preset_resume = None
     if verb == "run" or verb in FOLLOWUP_VERBS:
         sub_verb = verb
-        raw_argv = raw_argv[1:]
-        if sub_verb in FOLLOWUP_VERBS and raw_argv and not raw_argv[0].startswith("-") and raw_argv[0] != "--":
-            preset_resume, raw_argv = raw_argv[0], raw_argv[1:]
+        raw_argv = verb_rest
+        if sub_verb in FOLLOWUP_VERBS:
+            pos_idx, _ = _scan_first_positional(raw_argv)
+            if pos_idx is not None:
+                has_explicit = any(
+                    t in ("-r", "--resume", "-c", "--continue-session") or t.startswith("--resume=")
+                    for t in raw_argv[:pos_idx]
+                )
+                if not has_explicit:
+                    preset_resume = raw_argv[pos_idx]
+                    raw_argv = raw_argv[:pos_idx] + raw_argv[pos_idx + 1:]
 
     if "--" in raw_argv:
         sep_idx = raw_argv.index("--")
@@ -390,13 +466,13 @@ def main(argv=None):
         sys.exit(handle_sessions(["list", "--cwd", args.cwd] + json_flag))
 
     pos = list(args.positionals or [])
-    if sub_verb in FOLLOWUP_VERBS and not preset_resume and not args.resume and pos:
+    if sub_verb in FOLLOWUP_VERBS and not preset_resume and not args.resume and not args.continue_session and pos:
         preset_resume = pos.pop(0)
 
     eff_resume = args.resume or preset_resume
     eff_fork = args.fork_session or (sub_verb == "fork")
     if sub_verb in FOLLOWUP_VERBS and not eff_resume and not args.continue_session:
-        sys.exit(_print_cli_error(f"Error: `{sub_verb}` requires a session ID (e.g. `claude-subagent {sub_verb} 1 \"...\"`)."))
+        sys.exit(_print_cli_error(f"Error: `{sub_verb}` requires a session ID (e.g. `claude-subagent {sub_verb} 1 \"...\"`).", as_json=args.json_output))
 
     eff_prompt = args.prompt or (" ".join(pos) if pos else None)
     eff_worktree = args.worktree
@@ -410,7 +486,7 @@ def main(argv=None):
 
     if not eff_prompt:
         if sub_verb in FOLLOWUP_VERBS:
-            sys.exit(_print_cli_error(f"Error: Missing message for `{sub_verb}`."))
+            sys.exit(_print_cli_error(f"Error: Missing message for `{sub_verb}`.", as_json=args.json_output))
         parser.print_help()
         sys.exit(1)
 

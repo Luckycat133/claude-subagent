@@ -27,12 +27,14 @@ def _resolve_session_target(
     if resume:
         entry = cli.resolve_session_entry(target_cwd, resume)
         if not entry:
-            return None, None, None, None, f"Error: Could not find session '{resume}' in {target_cwd}.\n\n{cli.get_sessions_text(target_cwd)}"
+            return None, None, None, None, None, f"Error: Could not find session '{resume}' in {target_cwd}.\n\n{cli.get_sessions_text(target_cwd)}"
     elif continue_session:
         entry = cli.resolve_session_entry(target_cwd, "latest")
     if not entry:
-        return None, None, None, None, None
-    return entry["session_id"], (None if fork_session else entry.get("id")), entry.get("title"), entry.get("worktree_path"), None
+        return None, None, None, None, None, None
+    raw_model = entry.get("model")
+    prior_model = raw_model.strip() if (isinstance(raw_model, str) and raw_model.strip() and raw_model != "<synthetic>") else None
+    return entry["session_id"], (None if fork_session else entry.get("id")), entry.get("title"), entry.get("worktree_path"), prior_model, None
 
 
 def execute_subagent(
@@ -66,13 +68,15 @@ def execute_subagent(
 
     eff_agent, eff_allowed_tools = cli._resolve_role_defaults(role=role, agent=agent, allowed_tools=allowed_tools, readonly=readonly)
     config = cli.load_config()
+    resolved_crouter = cli.find_crouter()
     try:
         eff_backend, eff_provider, eff_model, cfg_perm, route_source = cli.resolve_effective_route(
-            config=config, cli_provider=provider, cli_model=model, agent=eff_agent, allow_unconfigured=allow_unconfigured
+            config=config, cli_provider=provider, cli_model=model, agent=eff_agent,
+            allow_unconfigured=allow_unconfigured, crouter_path=resolved_crouter,
         )
     except RuntimeError as e:
         if str(e) == "SETUP_REQUIRED":
-            env_info = cli.discover_environment()
+            env_info = cli.discover_environment(crouter_path=resolved_crouter)
             if json_output:
                 return cli.EXIT_SETUP_REQUIRED, cli._dump_json({
                     "ok": False, "status": "setup_required", "exitCode": cli.EXIT_SETUP_REQUIRED,
@@ -88,7 +92,7 @@ def execute_subagent(
     eff_strict_mcp = _resolve_mcp_strictness(with_mcp, strict_mcp, mcp_configs, (config or {}).get("policies") or {})
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
 
-    target_session_uuid, target_numeric_id, target_title, prior_worktree_path, sess_err = _resolve_session_target(
+    target_session_uuid, target_numeric_id, target_title, prior_worktree_path, prior_model, sess_err = _resolve_session_target(
         target_cwd, resume, continue_session, fork_session
     )
     if sess_err:
@@ -105,7 +109,7 @@ def execute_subagent(
             worktree=worktree, budget=budget, bare=bare, strict_mcp=eff_strict_mcp,
             allowed_tools=eff_allowed_tools, disallowed_tools=disallowed_tools, agent=eff_agent,
             effort=effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
-            permission_mode=eff_permission_mode, output_format=output_format, chrome=chrome,
+            permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=chrome,
             mcp_configs=mcp_configs, fork_session=fork_session, fallback_model=fallback_model,
             json_schema=resolved_schema, no_session_persistence=ephemeral, extra_claude_args=extra_claude_args,
         )
@@ -125,7 +129,8 @@ def execute_subagent(
     git_baseline = cli.capture_git_baseline(target_cwd, worktree, prior_worktree_path, head_fn=cli.get_git_head)
     active_prior_wt = git_baseline["active_prior_wt"]
     cfg_default_model = (config or {}).get("defaultRoute", {}).get("model") if not model else None
-    initial_model_label = eff_model or cfg_default_model or eff_provider or "default"
+    requested_model = eff_model or cfg_default_model
+    initial_model_label = requested_model or prior_model or eff_provider or "default"
 
     pre_reg_id = None
     pre_reg_title = cli.make_title(prompt, title) if (title or not target_title) else target_title
@@ -137,7 +142,8 @@ def execute_subagent(
         try:
             pre_reg_id, pre_reg_title = cli.register_running_session(
                 target_cwd, provisional_uuid, prompt, initial_model_label,
-                existing_id=target_numeric_id, custom_title=title, worktree_path=active_prior_wt, run_token=run_token,
+                existing_id=target_numeric_id, custom_title=title, worktree_path=active_prior_wt,
+                run_token=run_token, requested_model=requested_model,
             )
         except cli.SessionBusyError as error:
             return error_result(str(error))
@@ -160,8 +166,8 @@ def execute_subagent(
             )
 
     def _on_start(pid: int):
-        if pre_reg_id is not None:
-            cli.update_session_pid(target_cwd, pre_reg_id, pid, run_token=run_token)
+        if pre_reg_id is not None and not cli.update_session_pid(target_cwd, pre_reg_id, pid, run_token=run_token):
+            cli._emit_stderr(f"[claude-subagent] Warning: failed to persist PID {pid} for session #{pre_reg_id}.", quiet=quiet)
 
     finalized = False
     try:
@@ -176,7 +182,8 @@ def execute_subagent(
                 cli.finalize_session(
                     target_cwd, provisional_uuid, prompt, initial_model_label,
                     status="failed", existing_id=pre_reg_id, custom_title=title,
-                    worktree_path=active_prior_wt, last_activity=f"Launch error: {e}", run_token=run_token,
+                    worktree_path=active_prior_wt, last_activity=f"Launch error: {e}",
+                    run_token=run_token, requested_model=requested_model,
                 )
                 finalized = True
             return error_result(f"Error launching Claude subagent: {e}")
@@ -188,24 +195,23 @@ def execute_subagent(
         )
 
         success = returncode == 0 and payload is not None and not payload.get("is_error")
-        final_status = "completed" if success else ("interrupted" if returncode == -1 else "failed")
+        final_status = "completed" if success else ("interrupted" if returncode < 0 else "failed")
         candidate_uuid = (
             (payload.get("session_id") if payload else None)
             or tracker.session_id
             or (None if fork_session else (target_session_uuid or pre_session_uuid))
         )
         recovered = (
-            cli.recover_transcript_with_worktree(
+            cli.recover_session_telemetry(
                 target_cwd, candidate_uuid,
                 worktree_path=git_inspect_dir if git_inspect_dir != target_cwd else None,
-                recover_fn=cli.recover_session_telemetry,
             )
             if (payload is None and candidate_uuid)
             else {}
         )
 
         actual_model = cli.extract_actual_model(
-            payload, tracker.model or recovered.get("model") or eff_model or cfg_default_model or eff_provider or "default"
+            payload, tracker.model or recovered.get("model") or requested_model or prior_model or eff_provider or "default"
         )
         last_activity = tracker.last_activity or recovered.get("last_activity")
         effective_turns = tracker.turns or recovered.get("num_turns")
@@ -214,6 +220,13 @@ def execute_subagent(
             if payload
             else (tracker.last_text or stdout.strip() or stderr.strip())
         )
+
+        if returncode == 0 and payload is None:
+            error_blob = "Claude exited without a final result." + (f"\n{stderr.strip()}" if stderr and stderr.strip() else "")
+        elif payload and payload.get("is_error") and payload.get("result"):
+            error_blob = str(payload["result"]) + (f"\n{stderr.strip()}" if stderr and stderr.strip() else "")
+        else:
+            error_blob = stderr or stdout
 
         if fork_session:
             should_record = not ephemeral and bool(candidate_uuid and candidate_uuid != target_session_uuid)
@@ -231,7 +244,8 @@ def execute_subagent(
             numeric_id, resolved_title = cli.finalize_session(
                 target_cwd, session_uuid, prompt, actual_model,
                 status=final_status, existing_id=pre_reg_id if pre_reg_id is not None else target_numeric_id,
-                custom_title=title, worktree_path=worktree_path, last_activity=last_activity, run_token=run_token,
+                custom_title=title, worktree_path=worktree_path, last_activity=last_activity,
+                run_token=run_token, requested_model=requested_model,
             )
             finalized = True
             persisted = cli.resolve_session_entry(target_cwd, str(numeric_id))
@@ -245,12 +259,7 @@ def execute_subagent(
             quiet=quiet,
         )
         if raw_json:
-            return (0 if returncode == 0 else 1), (cli._dump_json(payload) if payload else stdout)
-
-        if payload and payload.get("is_error") and payload.get("result"):
-            error_blob = str(payload["result"]) + (f"\n{stderr.strip()}" if stderr and stderr.strip() else "")
-        else:
-            error_blob = stderr or stdout
+            return (0 if success else 1), (cli._dump_json(payload) if payload else stdout)
 
         rendered = cli.render_run_output(
             {
@@ -265,6 +274,8 @@ def execute_subagent(
                 "route_source": route_source,
                 "eff_backend": eff_backend,
                 "eff_provider": eff_provider,
+                "requested_model": requested_model,
+                "prior_model": prior_model,
                 "actual_model": actual_model,
                 "eff_strict_mcp": eff_strict_mcp,
                 "chrome": chrome,
@@ -287,5 +298,6 @@ def execute_subagent(
                 cli.finalize_session(
                     target_cwd, provisional_uuid, prompt, tracker.model or initial_model_label,
                     status="interrupted", existing_id=pre_reg_id, custom_title=title,
-                    worktree_path=active_prior_wt, last_activity=tracker.last_activity, run_token=run_token,
+                    worktree_path=active_prior_wt, last_activity=tracker.last_activity,
+                    run_token=run_token, requested_model=requested_model,
                 )

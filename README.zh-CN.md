@@ -1,29 +1,28 @@
 # claude-subagent
 
-[![Version](https://img.shields.io/badge/version-0.3.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](pyproject.toml)
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [llms.txt](llms.txt)
 
-**纯 `Skill + CLI` 架构的无头 Claude Code 子代理运行器与通用 Agent Skill——自带首次配置持久化、编号会话与 Git Worktree 隔离。**
+**`claude-subagent` 是纯 Python 3.9+ 标准库实现的无头 Claude Code 子代理运行器与通用 Agent Skill（`Skill + CLI`），为外部 AI 编程代理与终端编排器提供持久化会话、上下文隔离与 Git Worktree 隔离能力。**
 
-不依赖任何第三方路由工具，**直接调用原生 Claude Code 即可使用**；如果搭配 [`crouter`](https://github.com/Luckycat133/crouter) 效果更佳（支持多供应商、本地模型或免费模型统一路由）。
+不依赖任何第三方路由工具，**直接调用原生 `claude` CLI 即可运行**；如果搭配 [`crouter`](https://github.com/Luckycat133/crouter)（自动附带 `--once`），可无缝支持多供应商、本地 Ollama 或免费模型路由。
 
-开箱适配 **Antigravity**、**Codex**、**Cursor**、**Windsurf**、**Gemini CLI**、**OpenClaw** 与 **Cline**；**零常驻 MCP 负担**，**零第三方 Python 依赖**（Claude Code 本身已内置原生 `Agent` 子代理，因此 Skill 仅面向外部编排端提供）。
-
-同一会话仍在运行或启动中时，并发 resume/continue 会在启动进程前被拒绝，保留原轮次的进程归属。
+开箱适配 **Antigravity**、**Codex**、**Cursor**、**Windsurf**、**Gemini CLI**、**OpenClaw** 与 **Cline**；**零常驻 MCP Token 负担**，**零第三方 Python 依赖**（Claude Code 本身已内置原生 `Agent` 子代理，因此 Skill 主要面向外部编排端提供）。
 
 ## 核心特性
 
-- **原生级零冗余调用体验**：直接写 `claude-subagent "做 X"`、`claude-subagent -C /repo --readonly "..."` 或 `claude-subagent -w "..."`，无需每次手填 `--title`/`--allowed-tools`/`--strict-mcp`/`--provider`，默认已含极速无头配置（`--strict-mcp-config` + `--no-chrome`，本地启动 ~0.4s）。
-- **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`ps`、`stop` 严格绑定到指定的目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区查看）。
-- **默认模型稳固 + 按次自由选模**：保留已配置的默认模型，同时支持单次 `-m <model>`（`sonnet`/`opus`/`haiku`/`fable`/`claude-*` 自动走原生 Claude，其余模型自动继承默认供应商）、`--provider <p>` 与 `claude-subagent models` 查看可用模型。
-- **原生风格动词 & 实时进度**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps`、`show <id>`、`stop <id>`、`rm <id>`、`doctor --json` 与 `--json` 结构化信封；通过 `stream-json` 实时向 `stderr` 输出轮次/工具进度并支持僵死 PID 检测。
-- **强制首次 Setup 与持久化策略**（`~/.config/claude-subagent/config.json`）：首次使用探测可用模型并确认默认路由与协作策略，后续部分更新自动增量合并。
-- **原生 Claude 开箱即用，搭配 `crouter` 体验更佳**：未安装 `crouter` 时直连原生 `claude`；检测到 `crouter` 时始终附带 `--once` 不改写全局 `crouter use`。
-- **并发安全 & 干净收尾**：`realpath` 规范化文件锁注册表、worktree 续接自动追踪、脏仓库增量 Git 检测，以及全进程组强杀清理（`SIGINT → SIGTERM → SIGKILL`）。
+- **零冗余无头调用**：支持 `claude-subagent "做 X"`、`claude-subagent -C /repo -R "..."`、`claude-subagent -w "..."` 或管道 `stdin` 传参；默认启用 `--strict-mcp-config`、`--no-chrome`、`bypassPermissions` 与自动生成标题，无需每次重复手填样板参数。
+- **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`fork`、`ps`、`show`、`stop`、`rm` 严格绑定到指定目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区列出全部会话）。
+- **原生风格动词 & 可观测性**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps [--all] [--status S] [--limit N] [--sort recent|id] [--prune]`、`sessions prune [--all]`、`show <id>`、`stop <id>`、`rm <id>`、`models`、`doctor --json` 与 `--json` 结构化信封；执行过程通过 `stream-json` 向 `stderr` 输出实时进度。
+- **默认模型稳固 + 按次自由选模**：保留已持久化的默认路由，同时支持单次 `-m <model>` 覆盖（`sonnet`/`opus`/`haiku`/`fable`/`claude-*` 自动走原生 `claude`，其余模型自动继承已保存的默认供应商）、`--provider <p>` 与 `--fallback-model`。
+- **原生 Claude Code 会话持久化**：默认传入预分配的 `--session-id`（仅在传 `--ephemeral` / `--no-session-persistence` 时跳过），原生 Claude Code JSONL 会话记录与中断遥测恢复开箱即用。
+- **Git Worktree 隔离**：通过 `-w` / `--worktree [branch]` 在独立 worktree 分支中隔离并行写入，续接会话时自动保留 `worktree_path`，并按运行增量汇报 Git 变更。
+- **原子级活跃轮次准入 & 全进程组清理**：同一会话仍在运行或启动中时，并发 `send` / `-r` / `-c` 会在启动重复进程前被原子拒绝并保留原属主；`stop` / `rm` 按 `SIGINT → SIGTERM → SIGKILL` 升级终止全进程组，并在确认退出后才返回成功。
+- **强制首次 Setup & 零常驻税负**：首次运行探测 `claude` 与可选 `crouter` 模型并持久化至 `~/.config/claude-subagent/config.json`，支持安全增量合并部分参数，且调用 `crouter` 始终附带 `--once` 不改写全局 `crouter use`。
 
 ## 安装方式
 
@@ -33,7 +32,7 @@
 npx skills add Luckycat133/claude-subagent
 ```
 
-或克隆仓库一键安装 CLI + Skill + 预设子代理角色：
+或克隆仓库一键安装 CLI + 已检测到的 Skill 目录 + 预设子代理角色：
 
 ```bash
 git clone https://github.com/Luckycat133/claude-subagent.git
@@ -41,15 +40,26 @@ cd claude-subagent
 ./install.sh --all
 ```
 
-使用 `--skill-dir DIR` 可安装到 `DIR/claude-subagent`。更新先复制完整 Skill，再替换旧版；指向仓库自身的 Skill 时保留原件。
+使用 `--skill-dir DIR` 可安装到 `DIR/claude-subagent`。更新时会先暂存完整 Skill 再替换旧版；指向仓库自身的 Skill 时保留原件。
 
 ### 2. 安装 CLI
 
 ```bash
+# uv tool（推荐）：
 uv tool install git+https://github.com/Luckycat133/claude-subagent.git
-# 或
+
+# 或 pip：
 pip install git+https://github.com/Luckycat133/claude-subagent.git
+
+# 或在克隆仓库中创建本地软链接：
+./install.sh
 ```
+
+### 环境要求
+
+- Python **3.9+**（仅标准库）
+- [Claude Code CLI](https://code.claude.com/)（`claude` 位于 `$PATH` 或 `~/.local/bin/claude`）
+- **可选（用于多供应商 / 本地 / 免费模型路由）**：[`crouter`](https://github.com/Luckycat133/crouter)
 
 ## 快速上手
 
@@ -62,7 +72,7 @@ claude-subagent setup --discover
 # 终端交互式向导：
 claude-subagent setup
 
-# 或非交互式直接写入（例如 Agent 征得用户确认后执行）：
+# 或非交互式直接写入：
 # 方案 A：直接使用原生 Claude Code（无需安装 crouter）
 claude-subagent setup --backend native --provider claude --delegation-mode proactive
 
@@ -82,21 +92,55 @@ claude-subagent setup \
 claude-subagent doctor --json
 claude-subagent models
 
-# 极简派发、指定目标目录与按次切模：
+# 极简派发、指定目标目录只读排查与按次切模：
 claude-subagent "修复 parser.py 边界问题并重跑 pytest -q"
 claude-subagent -C /path/to/repo --readonly "排查 src/auth/ 的 token 校验遗漏"
 claude-subagent -m sonnet "用 sonnet 精审本次并发修复"
+
+# 在独立 Git Worktree 中运行代码修改任务：
 claude-subagent -w "重构 src/auth/ 401 错误返回并跑 pytest tests/test_auth_errors.py -q"
 
-# 会话查看、对话续接、分叉与中止：
-claude-subagent ps -C /path/to/repo
+# 会话查看、僵死 PID 清理、续接、分叉、中止与删除：
+claude-subagent ps -C /path/to/repo --status running --limit 10 --sort recent
+claude-subagent ps -C /path/to/repo --prune
+claude-subagent sessions prune --all
 claude-subagent show 1 -C /path/to/repo
 claude-subagent send 1 -C /path/to/repo "补齐缺失 Authorization 头的边界情况并重跑 pytest"
 claude-subagent fork 1 -C /path/to/repo "尝试另一种中间件实现思路"
 claude-subagent stop 1 -C /path/to/repo
+claude-subagent rm 1 -C /path/to/repo
 ```
 
-只有确认进程组退出后，停止命令才返回成功。PID 尚未登记或终止失败时返回非零退出码（JSON 中 `ok:false`），并保留会话记录；先用 `show` 核对后再重试。恢复会话会开始新一轮执行，旧 CLI 工作进程的迟到结果不会覆盖新一轮状态。
+只有确认进程组完全退出后，`stop` 和 `rm` 才返回成功；若 PID 尚未登记或终止失败，则返回非零退出码（`--json` 中 `ok:false`）并保留会话记录。重试前请先执行 `show <id>` 核对状态。
+
+## CLI 快速参考
+
+| 命令 | 用途 | 常用参数 |
+|---|---|---|
+| `claude-subagent [run] "<prompt>"` | 在目标工作区启动子代理 | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent send <id> "<msg>"` | 续接编号会话 `#id`（别名 `reply`, `followup`, `resume`） | `-C`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent fork <id> "<msg>"` | 从会话 `#id` 分叉出新编号会话 | `-C`, `-w`, `-m`, `--json`, `-q` |
+| `claude-subagent ps` | 列出工作区会话（别名 `list`） | `-C`, `--all`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |
+| `claude-subagent show \| stop \| rm <id>` | 查看详情、终止进程组或删除记录（`close` 为 `rm` 别名） | `-C`, `--json` |
+| `claude-subagent clear` | 清空指定工作区的全部会话记录 | `-C`, `--json` |
+| `claude-subagent sessions <action>` | 会话管理子命令（`list`, `show`, `stop`, `delete`, `clear`, `prune`） | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |
+| `claude-subagent models` | 列出默认路由、原生别名与 `crouter` 供应商 | `--json` |
+| `claude-subagent doctor` | 只读健康检查（配置、二进制、路由与会话摘要） | `-C`, `--json` |
+| `claude-subagent setup` | 探测模型并持久化默认配置 | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--strict-mcp-default`, `--with-mcp-default`, `--replace`, `--json` |
+| `claude-subagent config <action>` | 查看或重置持久化配置（`show`, `path`, `reset`） | — |
+
+完整参数（`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`）与环境变量见 [Recipes & Flags](skills/claude-subagent/references/recipes-and-flags.md)。
+
+## 项目结构（`Skill + CLI`）
+
+| 路径 | 用途 |
+|---|---|
+| `src/claude_subagent/` | Python CLI、参数解析、子命令、会话注册表、Git Worktree 检测与遥测恢复（仅标准库） |
+| `bin/claude-subagent` | 可执行入口 |
+| `skills/claude-subagent/SKILL.md` | 通用 Agent Skill（首次配置检查、主动派工与验收规范） |
+| `skills/claude-subagent/references/` | 团队拓扑、异常恢复与完整参数参考文档 |
+| `agents/workflow-*.md` | 可选预设角色（`workflow-researcher`、`workflow-implementer`、`workflow-reviewer`） |
+| `tests/` | 离线确定性单元测试与集成测试 |
 
 ## 运行测试
 

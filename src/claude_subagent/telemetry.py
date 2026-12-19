@@ -79,7 +79,7 @@ class StreamStateTracker:
         if etype == "assistant":
             self.turns += 1
             msg_model, msg_act, msg_txt = _extract_activity_from_assistant_message(ev.get("message"))
-            if msg_model:
+            if msg_model and (msg_model != "<synthetic>" or self.model is None):
                 self.model = msg_model
             if msg_txt:
                 self.last_text = msg_txt
@@ -91,27 +91,30 @@ class StreamStateTracker:
         return None
 
 
+def _is_result(obj) -> bool:
+    return obj is not None and (obj.get("type") == "result" or ("type" not in obj and "result" in obj))
+
+
 def clean_output(raw_text: str):
-    """Strip ANSI escapes and locate/parse the final result JSON payload (supports stream-json & json)."""
+    """Return the last explicit result, falling back to a legacy JSON result."""
     cleaned = ANSI_ESCAPE.sub("", raw_text or "")
-    best, best_priority = None, 0
-    for line in cleaned.splitlines():
+    explicit = legacy = None
+    for line in cleaned.split("\n"):
         obj = parse_stream_event(line)
-        if obj is None or not line.strip().endswith("}"):
+        if not _is_result(obj):
             continue
-        priority = 2 if obj.get("type") == "result" else (1 if ("result" in obj or "session_id" in obj) else 0)
-        if priority >= best_priority:
-            best, best_priority = obj, priority
-    if best is not None:
-        return best
+        if obj.get("type") == "result":
+            explicit = obj
+        else:
+            legacy = obj
+    if explicit or legacy:
+        return explicit or legacy
 
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start != -1 and end > start:
-        try:
-            obj = json.loads(cleaned[start : end + 1])
-            return obj if isinstance(obj, dict) else None
-        except json.JSONDecodeError:
-            pass
+        obj = parse_stream_event(cleaned[start : end + 1])
+        if _is_result(obj):
+            return obj
     return None
 
 
@@ -119,21 +122,40 @@ def _encode_claude_project_dir(cwd: str) -> str:
     return re.sub(r"[^a-zA-Z0-9-]", "-", os.path.abspath(cwd))
 
 
-def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: str | None = None) -> dict:
-    """Inspect Claude Code's native session JSONL on timeout/crash to recover model, turns, and last activity."""
-    if not session_uuid:
+def recover_session_telemetry(
+    cwd: str,
+    session_uuid: str,
+    claude_projects_dir: str | None = None,
+    worktree_path: str | None = None,
+) -> dict:
+    """Locate Claude Code's native session JSONL (trying worktree_path then cwd) and recover model/turns/activity."""
+    if not session_uuid or session_uuid == "N/A":
         return {}
-    projects_root = claude_projects_dir or os.path.expanduser("~/.claude/projects")
+    if claude_projects_dir:
+        projects_root = claude_projects_dir
+    else:
+        cfg_dir = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or "~/.claude")
+        projects_root = os.path.join(cfg_dir, "projects")
     if not os.path.isdir(projects_root):
         return {}
 
-    candidates = []
-    for path_variant in (os.path.abspath(cwd), os.path.realpath(cwd)):
-        cand = os.path.join(projects_root, _encode_claude_project_dir(path_variant), f"{session_uuid}.jsonl")
-        if cand not in candidates:
-            candidates.append(cand)
+    bases: list[str] = []
+    for base in (worktree_path, cwd):
+        if not base:
+            continue
+        for variant in (os.path.abspath(base), os.path.realpath(base)):
+            if variant not in bases:
+                bases.append(variant)
 
-    transcript_path = next((p for p in candidates if os.path.isfile(p)), None)
+    transcript_path = next(
+        (
+            cand
+            for base in bases
+            for cand in (os.path.join(projects_root, _encode_claude_project_dir(base), f"{session_uuid}.jsonl"),)
+            if os.path.isfile(cand)
+        ),
+        None,
+    )
     if not transcript_path:
         return {}
 
@@ -148,11 +170,14 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
                 if etype == "cost-state":
                     mu = entry.get("modelUsage")
                     if isinstance(mu, dict) and mu:
-                        model = next(iter(mu.keys()))
+                        cand_model = next(iter(mu.keys()))
+                        if cand_model and cand_model != "<synthetic>":
+                            model = cand_model
                 elif etype == "assistant":
                     num_turns += 1
                     msg_model, msg_act, _ = _extract_activity_from_assistant_message(entry.get("message"))
-                    model = msg_model or model
+                    if msg_model and (msg_model != "<synthetic>" or model is None):
+                        model = msg_model
                     last_activity = msg_act or last_activity
     except (OSError, ValueError):
         return {"exists": True, "transcript_path": transcript_path}
@@ -164,20 +189,6 @@ def recover_session_telemetry(cwd: str, session_uuid: str, claude_projects_dir: 
         "num_turns": num_turns,
         "last_activity": last_activity,
     }
-
-
-def recover_transcript_with_worktree(
-    target_cwd: str, session_uuid: str, worktree_path: str | None = None, *, recover_fn=None
-) -> dict:
-    """Recover session transcript preferring `worktree_path` when present, falling back to `target_cwd`."""
-    if not session_uuid:
-        return {}
-    probe = recover_session_telemetry if recover_fn is None else recover_fn
-    if worktree_path and os.path.isdir(worktree_path):
-        rec = probe(worktree_path, session_uuid)
-        if rec:
-            return rec
-    return probe(target_cwd, session_uuid)
 
 
 def extract_actual_model(payload: dict, fallback_model: str) -> str:
@@ -227,15 +238,29 @@ def format_metrics(
     return " · ".join(parts)
 
 
-def truncate_error(text: str, max_lines: int = 12) -> str:
-    """Return last N actionable lines of failure."""
+def truncate_error(text: str, max_lines: int = 12, head_lines: int = 4) -> str:
+    """Return actionable lines of failure keeping both leading error headers and tail details."""
     cleaned = ANSI_ESCAPE.sub("", text or "")
     lines = [
         line.strip()
         for line in cleaned.splitlines()
         if line.strip() and not line.startswith("[claude-code:") and not line.startswith("auth:")
     ]
-    return "\n".join("  " + line for line in lines[-max_lines:]) if lines else "(no error output recorded)"
+    if not lines:
+        return "(no error output recorded)"
+    limit = max(1, int(max_lines))
+    keep_head = max(0, min(int(head_lines), limit // 2))
+    keep_tail = max(1, limit - keep_head)
+    if len(lines) <= limit:
+        return "\n".join("  " + line for line in lines)
+    head = lines[:keep_head]
+    tail = lines[-keep_tail:]
+    omitted = len(lines) - len(head) - len(tail)
+    out = ["  " + line for line in head]
+    if omitted > 0:
+        out.append(f"  ... ({omitted} lines omitted) ...")
+    out.extend("  " + line for line in tail)
+    return "\n".join(out)
 
 
 def format_delivery_report(text: str, max_lines: int | None = None, max_chars: int | None = None) -> str:
@@ -244,7 +269,7 @@ def format_delivery_report(text: str, max_lines: int | None = None, max_chars: i
     filtered_lines = [
         line
         for line in cleaned.splitlines()
-        if not (line.startswith(("[claude-code:", "auth:", "crouter:")))
+        if not line.startswith(("[claude-code:", "auth:", "crouter:"))
     ]
     if not filtered_lines:
         return "Subagent completed the task with no text output."
@@ -265,6 +290,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
     success = outcome["success"]
     payload = outcome["payload"]
     actual_model = outcome["actual_model"]
+    requested_model = outcome.get("requested_model")
     eff_provider = outcome["eff_provider"]
     effective_turns = outcome["effective_turns"]
     elapsed_sec = outcome["elapsed_sec"]
@@ -280,11 +306,19 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
     last_activity = outcome["last_activity"]
     error_blob = outcome["error_blob"]
 
+    if actual_model == "<synthetic>":
+        fallback_label = requested_model or outcome.get("prior_model") or eff_provider or "default"
+        resolved_model = fallback_label
+        display_model = f"{fallback_label} (upstream error)"
+    else:
+        resolved_model = actual_model
+        display_model = actual_model
+    free_or_local = is_free_or_local_model(resolved_model, eff_provider)
+
     if json_output:
         duration_ms = payload.get("duration_ms") if isinstance(payload, dict) else None
         num_turns = (payload.get("num_turns") if isinstance(payload, dict) else None) or effective_turns
         cost = payload.get("total_cost_usd") if isinstance(payload, dict) else None
-        free_or_local = is_free_or_local_model(actual_model, eff_provider)
         envelope = {
             "ok": success,
             "status": "success" if success else outcome["final_status"],
@@ -301,7 +335,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
                 "source": outcome["route_source"],
                 "backend": outcome["eff_backend"],
                 "provider": eff_provider,
-                "model": actual_model,
+                "model": resolved_model,
                 "strictMcp": outcome["eff_strict_mcp"],
                 "chrome": outcome["chrome"],
             },
@@ -325,9 +359,9 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
     status_label = "SUCCESS" if success else "FAILED"
     session_label = f"#{numeric_id} (\"{display_title}\")" if numeric_id else (f"\"{display_title}\"" if display_title else "")
     session_str = f" Session {session_label} |" if session_label else ""
-    metrics_str = format_metrics(payload, elapsed_sec, actual_model=actual_model, provider=eff_provider, recovered_turns=effective_turns)
+    metrics_str = format_metrics(payload, elapsed_sec, actual_model=resolved_model, provider=eff_provider, recovered_turns=effective_turns)
     metrics_suffix = f" | {metrics_str}" if metrics_str else ""
-    lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{actual_model}`{metrics_suffix}"]
+    lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{display_model}`{metrics_suffix}"]
 
     if worktree_path:
         branch_part = f" (branch: `{worktree_branch}`)" if worktree_branch else ""

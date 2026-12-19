@@ -163,13 +163,6 @@ def format_route_summary(route: dict) -> str:
     )
 
 
-def format_crouter_provider_lines(providers: list) -> list:
-    return [
-        f"  - `{p['provider']}` ({p['status']}, auth={p['auth']}) → `{p['defaultModel']}`"
-        for p in (providers or [])
-    ]
-
-
 def format_discovery_report(env_info: dict) -> str:
     """Format human/agent-readable discovery summary."""
     cl = env_info["claude"]
@@ -186,7 +179,10 @@ def format_discovery_report(env_info: dict) -> str:
         )
         if cr["providers"]:
             lines.append("- **Configured crouter Providers & Default Models**:")
-            lines.extend(format_crouter_provider_lines(cr["providers"]))
+            lines.extend(
+                f"  - `{p['provider']}` ({p['status']}, auth={p['auth']}) → `{p['defaultModel']}`"
+                for p in cr["providers"]
+            )
     else:
         lines.append("- **crouter**: not installed (optional — native `claude` works directly)")
 
@@ -200,31 +196,19 @@ def format_discovery_report(env_info: dict) -> str:
 
 def format_setup_required_message(env_info: dict) -> str:
     """Clear actionable message emitted when first-run setup has not been completed."""
-    lines = [
+    return "\n".join([
         "### [claude-subagent: SETUP_REQUIRED]",
-        ("No persistent subagent configuration found yet. Before running subagents, ask the user which model/route "
-        "and delegation/usage policy to save as the persistent default (subsequent runs will automatically use it "
-        "unless explicitly overridden)."),
+        "No persistent subagent config found yet. Confirm the default route & policy with the user and persist once:",
         "",
         format_discovery_report(env_info),
         "",
-        "**How to persist the user's choice:**",
         "```bash",
-        "# Example 1 (native Claude Code directly, no crouter required):",
         "claude-subagent setup --backend native --provider claude --delegation-mode proactive",
-        "",
-        "# Example 2 (paired with crouter):",
-        "claude-subagent setup \\",
-        "  --backend crouter \\",
-        "  --provider openrouter \\",
-        "  --model <model-id> \\",
-        "  --delegation-mode proactive \\",
-        "  --usage-policy \"<optional user rules or reminders>\"",
+        "# or with crouter:",
+        "claude-subagent setup --backend crouter --provider openrouter --model <model-id> --delegation-mode proactive",
         "```",
-        "",
-        "*(Or pass explicit `--provider`/`-m`, or `--allow-unconfigured` for a one-off bypass.)*",
-    ]
-    return "\n".join(lines)
+        "*(Or pass explicit `--provider`/`-m`, or `--allow-unconfigured` for a one-off run.)*",
+    ])
 
 
 def build_config_payload(
@@ -271,10 +255,11 @@ def _is_native_claude_model(model: str) -> bool:
     return bool(norm) and (norm in NATIVE_CLAUDE_MODEL_ALIASES or norm.startswith("claude-"))
 
 
-def _infer_backend_for_provider(provider: str | None = None) -> str:
+def _infer_backend_for_provider(provider: str | None = None, crouter_path: str | None = None) -> str:
     if provider == "claude":
         return "native"
-    return "crouter" if find_crouter() else "native"
+    resolved_crouter = find_crouter() if crouter_path is None else crouter_path
+    return "crouter" if _is_executable_file(resolved_crouter) else "native"
 
 
 def resolve_effective_route(
@@ -283,6 +268,7 @@ def resolve_effective_route(
     cli_model: str | None = None,
     agent: str | None = None,
     allow_unconfigured: bool = False,
+    crouter_path: str | None = None,
 ) -> tuple:
     """
     Resolve effective (backend, provider, model, permission_mode, route_source) from CLI flags + persisted config.
@@ -298,20 +284,20 @@ def resolve_effective_route(
 
     if explicit_override:
         if cli_provider:
-            return _infer_backend_for_provider(cli_provider), cli_provider, cli_model, cfg_perm, "cli-override"
+            return _infer_backend_for_provider(cli_provider, crouter_path), cli_provider, cli_model, cfg_perm, "cli-override"
         if _is_native_claude_model(cli_model):
             return "native", "claude", cli_model, cfg_perm, "cli-override"
         inherited_provider = default_route.get("provider")
-        backend = default_route.get("backend") or _infer_backend_for_provider(inherited_provider)
+        backend = default_route.get("backend") or _infer_backend_for_provider(inherited_provider, crouter_path)
         return backend, inherited_provider, cli_model, cfg_perm, "cli-override"
 
     if config is None:
-        return _infer_backend_for_provider(), None, None, cfg_perm, "unconfigured-bypass"
+        return _infer_backend_for_provider(crouter_path=crouter_path), None, None, cfg_perm, "unconfigured-bypass"
 
     scenario_overrides = policies.get("scenarioOverrides") or {}
     if agent and isinstance(scenario_overrides.get(agent), dict):
         sc = scenario_overrides[agent]
-        sc_backend = sc.get("backend") or default_route.get("backend") or _infer_backend_for_provider()
+        sc_backend = sc.get("backend") or default_route.get("backend") or _infer_backend_for_provider(crouter_path=crouter_path)
         return (
             sc_backend,
             sc.get("provider", default_route.get("provider")),

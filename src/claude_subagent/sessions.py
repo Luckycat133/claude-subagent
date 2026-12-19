@@ -23,6 +23,16 @@ from .process_control import (
 )
 
 TAG_STRIP = re.compile(r"<[^>]+>")
+VALID_SESSION_STATUSES = ("running", "completed", "failed", "interrupted", "stopped")
+
+
+def validate_session_status(status: str | None) -> str | None:
+    if status is None:
+        return None
+    norm = str(status).strip().lower()
+    if norm not in VALID_SESSION_STATUSES:
+        raise ValueError(f"Invalid --status '{status}'. Valid choices: {', '.join(VALID_SESSION_STATUSES)}.")
+    return norm
 
 
 class SessionBusyError(RuntimeError):
@@ -138,14 +148,70 @@ def _enrich_session_entry(s: dict, workspace_cwd: str | None = None) -> dict:
     return entry
 
 
-def get_sessions_data(cwd: str) -> list:
+def _parse_session_timestamp(value) -> datetime.datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], value.strip())
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    for parser in (datetime.datetime.fromisoformat, lambda s: datetime.datetime.strptime(s, "%Y-%m-%d %H:%M")):
+        with contextlib.suppress(ValueError):
+            return parser(text).astimezone(datetime.timezone.utc)
+    return None
+
+
+def _sort_sessions(sessions: list, sort_by: str | None) -> list:
+    if sort_by == "id":
+        return sorted(
+            sessions,
+            key=lambda s: (
+                s.get("cwd") or "",
+                s.get("id") is None,
+                s.get("id") if isinstance(s.get("id"), int) else 0,
+                str(s.get("session_id") or ""),
+            ),
+        )
+    if sort_by == "recent":
+        def _recent_key(s: dict):
+            ts = _parse_session_timestamp(s.get("updated_at")) or _parse_session_timestamp(s.get("created_at"))
+            return (-(ts.timestamp() if ts is not None else float("-inf")), -(s.get("id") if isinstance(s.get("id"), int) else 0), str(s.get("session_id") or ""))
+        return sorted(sessions, key=_recent_key)
+    return list(sessions)
+
+
+def _filter_sessions(sessions: list, status: str | None = None, limit: int | None = None) -> list:
+    rows = list(sessions)
+    if status is not None:
+        target = validate_session_status(status)
+        rows = [s for s in rows if str(s.get("effective_status") or s.get("status") or "").lower() == target]
+    if limit is not None:
+        limit_int = int(limit)
+        if limit_int < 0:
+            raise ValueError(f"Invalid --limit '{limit}'. Must be >= 0.")
+        rows = rows[:limit_int]
+    return rows
+
+
+def get_sessions_data(
+    cwd: str,
+    *,
+    status: str | None = None,
+    limit: int | None = None,
+    sort_by: str | None = None,
+) -> list:
     """Return session dicts enriched with effective live/stale-PID status for target workspace."""
     reg = load_registry(cwd)
     ws_cwd = reg.get("cwd") or normalize_workspace(cwd)
-    return [_enrich_session_entry(s, workspace_cwd=ws_cwd) for s in reg.get("sessions", [])]
+    sessions = [_enrich_session_entry(s, workspace_cwd=ws_cwd) for s in reg.get("sessions", [])]
+    return _filter_sessions(_sort_sessions(sessions, sort_by), status=status, limit=limit)
 
 
-def list_all_sessions() -> list:
+def list_all_sessions(
+    *,
+    status: str | None = None,
+    limit: int | None = None,
+    sort_by: str | None = "recent",
+) -> list:
     """List sessions across all tracked target workspaces."""
     state_dir = get_state_dir()
     if not os.path.isdir(state_dir):
@@ -163,7 +229,7 @@ def list_all_sessions() -> list:
             item = _enrich_session_entry(s, workspace_cwd=ws_cwd)
             item["registryPath"] = fpath
             results.append(item)
-    return results
+    return _filter_sessions(_sort_sessions(results, sort_by), status=status, limit=limit)
 
 
 def _format_sessions_lines(sessions: list, header: str, show_cwd: bool = False) -> str:
@@ -187,26 +253,37 @@ def _format_sessions_lines(sessions: list, header: str, show_cwd: bool = False) 
     return "\n".join(out)
 
 
-def get_sessions_text(cwd: str, show_all: bool = False) -> str:
+def get_sessions_text(
+    cwd: str,
+    show_all: bool = False,
+    *,
+    status: str | None = None,
+    limit: int | None = None,
+    sort_by: str | None = None,
+) -> str:
     """Return human/agent-readable string listing numbered sessions."""
     real_cwd = normalize_workspace(cwd)
     if show_all:
-        sessions = list_all_sessions()
-        return (
-            _format_sessions_lines(sessions, "### All Subagent Sessions Across Workspaces:", show_cwd=True)
-            if sessions
-            else "No subagent sessions recorded across any workspace."
+        all_sessions = list_all_sessions(sort_by=sort_by or "recent")
+        sessions = _filter_sessions(all_sessions, status=status, limit=limit)
+        if not sessions:
+            if all_sessions:
+                return f"No matching subagent sessions (0/{len(all_sessions)} shown) across any workspace."
+            return "No subagent sessions recorded across any workspace."
+        live_running = sum(1 for s in all_sessions if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid")))
+        stale_running = sum(1 for s in all_sessions if s.get("stale_pid"))
+        header = (
+            f"### All Subagent Sessions Across Workspaces "
+            f"(showing {len(sessions)}/{len(all_sessions)} | live running: {live_running} | stale running: {stale_running}):"
         )
-    sessions = get_sessions_data(real_cwd)
-    return (
-        _format_sessions_lines(sessions, f"### Subagent Sessions for `{real_cwd}`:", show_cwd=False)
-        if sessions
-        else f"No subagent sessions recorded for workspace: {real_cwd}"
-    )
-
-
-def list_sessions(cwd: str, show_all: bool = False):
-    print(get_sessions_text(cwd, show_all=show_all))
+        return _format_sessions_lines(sessions, header, show_cwd=True)
+    all_ws_sessions = get_sessions_data(real_cwd, sort_by=sort_by)
+    sessions = _filter_sessions(all_ws_sessions, status=status, limit=limit)
+    if not sessions:
+        if all_ws_sessions:
+            return f"No matching subagent sessions (0/{len(all_ws_sessions)} shown) for workspace: {real_cwd}"
+        return f"No subagent sessions recorded for workspace: {real_cwd}"
+    return _format_sessions_lines(sessions, f"### Subagent Sessions for `{real_cwd}`:", show_cwd=False)
 
 
 def clear_sessions(cwd: str) -> int:
@@ -281,6 +358,7 @@ def resolve_session(cwd: str, ref: str) -> tuple:
 def _write_session(
     cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
     *, status, pid=None, start_turn=False, turns_override=None, last_activity=None, run_token=None,
+    requested_model=None,
 ) -> tuple:
     """Apply one registry transition under the workspace lock and publish it atomically."""
     if not session_id or session_id == "N/A":
@@ -299,9 +377,7 @@ def _write_session(
         if start_turn and entry is not None and entry.get("status") == "running":
             active_pid = entry.get("pid")
             if not _is_valid_pid(active_pid) or _is_round_still_active(active_pid):
-                raise SessionBusyError(
-                    f"Session #{entry['id']} has an active or unconfirmed round; resume refused"
-                )
+                raise SessionBusyError(f"Session #{entry['id']} has an active or unconfirmed round; resume refused")
 
         if not start_turn and run_token is not None and (entry is None or entry.get("run_token") != run_token):
             return False, ((entry.get("id"), entry.get("title", "")) if entry else (None, ""))
@@ -328,7 +404,18 @@ def _write_session(
             if (entry.get("stop_requested") and status in ("failed", "interrupted", "stopped"))
             else status
         )
-        entry.update(session_id=session_id, updated_at=now, model=model, status=eff_status, pid=pid)
+
+        existing_model = entry.get("model")
+        has_real_existing = isinstance(existing_model, str) and existing_model.strip() and existing_model != "<synthetic>"
+        has_requested = isinstance(requested_model, str) and requested_model.strip()
+        if model == "<synthetic>":
+            effective_model = requested_model.strip() if has_requested else (existing_model if has_real_existing else model)
+        elif start_turn and not has_requested and has_real_existing:
+            effective_model = existing_model
+        else:
+            effective_model = model
+
+        entry.update(session_id=session_id, updated_at=now, model=effective_model, status=eff_status, pid=pid)
         if turns_override is not None:
             entry["turns"] = turns_override
         if worktree_path:
@@ -343,42 +430,46 @@ def _write_session(
 def register_running_session(
     cwd: str, session_id: str, prompt: str, model: str,
     existing_id: int | None = None, custom_title: str | None = None, worktree_path: str | None = None,
-    pid: int | None = None, run_token: str | None = None,
+    pid: int | None = None, run_token: str | None = None, requested_model: str | None = None,
 ) -> tuple:
     """Atomically pre-register or mark an active session as `running` before execution."""
     return _write_session(
         cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
-        status="running", pid=pid, start_turn=True, run_token=run_token,
+        status="running", pid=pid, start_turn=True, run_token=run_token, requested_model=requested_model,
     )
 
 
-def update_session_pid(cwd: str, numeric_id: int, pid: int, run_token: str | None = None):
+def update_session_pid(cwd: str, numeric_id: int, pid: int, run_token: str | None = None) -> bool:
     """Attach live subprocess PID to an active running session entry."""
     if numeric_id is None or not _is_valid_pid(pid):
-        return
+        return False
 
     def _attach(reg: dict):
         for s in reg.get("sessions", []):
             if s.get("id") == numeric_id:
                 if s.get("status") != "running" or (run_token is not None and s.get("run_token") != run_token):
-                    return False, None
+                    return False, False
                 s["pid"] = pid
-                return True, None
-        return False, None
+                return True, True
+        return False, False
 
-    with contextlib.suppress(OSError, ValueError):
-        _mutate_registry(cwd, _attach)
+    try:
+        return bool(_mutate_registry(cwd, _attach))
+    except (OSError, ValueError):
+        return False
 
 
 def finalize_session(
     cwd: str, session_id: str, prompt: str, model: str, status: str = "completed",
     existing_id: int | None = None, custom_title: str | None = None, worktree_path: str | None = None,
     last_activity: str | None = None, turns_override: int | None = None, run_token: str | None = None,
+    requested_model: str | None = None,
 ) -> tuple:
     """Finalize a pre-registered (or unrecorded) session entry with final status and metadata."""
     return _write_session(
         cwd, session_id, prompt, model, existing_id, custom_title, worktree_path,
-        status=status, turns_override=turns_override, last_activity=last_activity, run_token=run_token,
+        status=status, turns_override=turns_override, last_activity=last_activity,
+        run_token=run_token, requested_model=requested_model,
     )
 
 
@@ -411,8 +502,7 @@ def _teardown_running_entry(
     if not _is_valid_pid(pid):
         return False, False, False, f"Session #{entry['id']} has no registered valid PID; {invalid_pid_suffix}"
 
-    was_running = _is_round_still_active(pid, is_pid_alive_fn=is_pid_alive_fn, pgid_alive_fn=pgid_alive_fn)
-    if not was_running:
+    if not _is_round_still_active(pid, is_pid_alive_fn=is_pid_alive_fn, pgid_alive_fn=pgid_alive_fn):
         return True, False, True, None
 
     kill_group = _terminate_pid_group if terminate_fn is None else terminate_fn
@@ -460,3 +550,44 @@ def stop_session(cwd: str, ref: str) -> dict:
         return False, {"ok": False, "found": False, "error": f"Session '{ref}' not found"}
 
     return _mutate_registry(real_cwd, _mark_stopped)
+
+
+def prune_stale_sessions(cwd: str | None = None, *, all_workspaces: bool = False) -> dict:
+    """Reconcile dead-PID `running` session entries to `interrupted` under registry locks."""
+    state_dir = get_state_dir()
+    if all_workspaces or cwd is None:
+        targets = (
+            [(os.path.join(state_dir, f), None) for f in sorted(os.listdir(state_dir)) if f.startswith("registry_") and f.endswith(".json")]
+            if os.path.isdir(state_dir) else []
+        )
+    else:
+        real_cwd = normalize_workspace(cwd)
+        targets = [(get_registry_path(real_cwd), real_cwd)]
+
+    counts = {"checked": 0, "pruned": 0, "live": 0, "untracked": 0, "registriesUpdated": 0}
+    for reg_path, fallback_cwd in targets:
+        if not os.path.isfile(reg_path):
+            continue
+        with _file_lock(reg_path + ".lock", exclusive=True):
+            reg = _read_registry_unlocked(reg_path, fallback_cwd or "")
+            changed = False
+            for s in reg.get("sessions", []):
+                if s.get("status") != "running":
+                    continue
+                counts["checked"] += 1
+                pid = s.get("pid")
+                if not _is_valid_pid(pid):
+                    counts["untracked"] += 1
+                elif _is_round_still_active(pid):
+                    counts["live"] += 1
+                else:
+                    s["status"] = "interrupted"
+                    s["pid"] = None
+                    s["updated_at"] = _local_minute_now()
+                    changed = True
+                    counts["pruned"] += 1
+            if changed:
+                _stamp_registry_meta(reg)
+                _write_json_atomic(reg_path, reg)
+                counts["registriesUpdated"] += 1
+    return counts
