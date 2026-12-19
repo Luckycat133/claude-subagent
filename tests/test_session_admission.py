@@ -13,9 +13,9 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from support import SessionSandboxTestCase
+from support import SessionSandboxTestCase  # noqa: E402
 
-from claude_subagent import cli, sessions
+from claude_subagent import cli, sessions  # noqa: E402
 
 
 class SessionAdmissionTests(SessionSandboxTestCase):
@@ -100,7 +100,9 @@ class SessionAdmissionTests(SessionSandboxTestCase):
                 with ExitStack() as stack:
                     stack.enter_context(patch.object(cli, "load_config", return_value={}))
                     stack.enter_context(
-                        patch.object(cli, "resolve_effective_route", return_value=("native", None, "fake", None, "test"))
+                        patch.object(
+                            cli, "resolve_effective_route", return_value=("native", None, "fake", None, "test")
+                        )
                     )
                     stack.enter_context(patch.object(cli, "build_command", return_value=["never-executed"]))
                     stack.enter_context(patch.object(cli, "get_git_head", return_value=None))
@@ -111,6 +113,21 @@ class SessionAdmissionTests(SessionSandboxTestCase):
                 self.assertIn("active or unconfirmed round", json.loads(output)["error"])
                 launch.assert_not_called()
                 self.assertEqual(self.entry(), before)
+
+    def test_prune_stale_sessions_reconciles_dead_and_preserves_live(self):
+        sessions.register_running_session(self.cwd, "dead-sid", "dead", "fake", pid=999991)
+        sessions.register_running_session(self.cwd, "live-sid", "live", "fake", pid=999992)
+        with patch.object(sessions, "_is_pid_alive", side_effect=lambda p: p == 999992), \
+                patch.object(sessions, "_pgid_alive", side_effect=lambda p: p == 999992):
+            counts = sessions.prune_stale_sessions(self.cwd)
+        self.assertEqual(counts["checked"], 2)
+        self.assertEqual(counts["pruned"], 1)
+        self.assertEqual(counts["live"], 1)
+        rows = sessions.load_registry(self.cwd)["sessions"]
+        by_sid = {r["session_id"]: r for r in rows}
+        self.assertEqual(by_sid["dead-sid"]["status"], "interrupted")
+        self.assertIsNone(by_sid["dead-sid"]["pid"])
+        self.assertEqual(by_sid["live-sid"]["status"], "running")
 
 
 if __name__ == "__main__":

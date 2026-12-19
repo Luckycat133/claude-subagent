@@ -56,7 +56,9 @@ def list_git_worktrees(target_dir: str) -> list:
         return []
 
 
-def _detect_worktree_with_list(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
+def _detect_worktree_with_list(
+    target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None
+) -> tuple:
     """Locate active worktree `(path, branch, post_worktrees)` created/used by `claude --worktree`."""
     if not worktree_arg:
         return None, None, None
@@ -109,21 +111,46 @@ def _parse_shortstat(output: str) -> tuple:
     return int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0)
 
 
+def _decode_porcelain_z_records(raw_bytes: bytes) -> list:
+    """Parse `git status --porcelain=v1 -z` NUL-delimited records into (status_code, path, stat_rel)."""
+    entries = raw_bytes.split(b"\x00")
+    records = []
+    idx = 0
+    while idx < len(entries):
+        rec = entries[idx]
+        idx += 1
+        if not rec or len(rec) < 4:
+            continue
+        xy = rec[:2].decode("utf-8", errors="replace")
+        status_code = xy.strip() or "M"
+        path = rec[3:].decode("utf-8", errors="replace")
+        stat_rel = path
+        if ("R" in xy or "C" in xy) and idx < len(entries):
+            orig_path = entries[idx].decode("utf-8", errors="replace")
+            idx += 1
+            if orig_path:
+                stat_rel = path
+                path = f"{orig_path} -> {path}"
+        records.append((status_code, path, stat_rel))
+    return records
+
+
 def snapshot_git_state(target_dir: str):
     """Capture pre-run dirty file signatures {path: (status, mtime_ns, size)} to isolate run deltas."""
     try:
-        proc = _run_git(target_dir, "-c", "core.quotepath=false", "status", "--porcelain")
+        proc = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z"],
+            check=False,
+            cwd=target_dir,
+            capture_output=True,
+            timeout=5,
+        )
         if proc.returncode != 0:
             return None
         top_proc = _run_git(target_dir, "rev-parse", "--show-toplevel")
         stat_root = top_proc.stdout.strip() if (top_proc.returncode == 0 and top_proc.stdout.strip()) else target_dir
         snap = {}
-        for line in proc.stdout.splitlines():
-            if not line.strip():
-                continue
-            status_code = line[:2].strip() or "M"
-            path = line[3:].strip() if len(line) > 3 else line[2:].strip()
-            stat_rel = path.split(" -> ", 1)[1] if (("R" in status_code or "C" in status_code) and " -> " in path) else path
+        for status_code, path, stat_rel in _decode_porcelain_z_records(proc.stdout):
             abs_p = os.path.join(stat_root, stat_rel)
             try:
                 st = os.stat(abs_p)
@@ -190,7 +217,9 @@ def get_git_changes(target_dir: str, base_head: str | None = None, pre_snapshot:
         return "", []
 
 
-def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path: str | None = None, *, head_fn=None) -> dict:
+def capture_git_baseline(
+    target_cwd: str, worktree_arg=None, prior_worktree_path: str | None = None, *, head_fn=None
+) -> dict:
     """Snapshot repository HEAD, worktrees, and pre-existing dirty tree before a subagent run."""
     resolve_head = get_git_head if head_fn is None else head_fn
     base_head = resolve_head(target_cwd)

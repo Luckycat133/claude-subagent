@@ -69,24 +69,30 @@ def _pgid_alive(pgid: int) -> bool:
 
 
 def _try_killpg(pgid: int, sig: int) -> bool:
-    if not hasattr(os, "killpg"):
+    if not _is_valid_pid(pgid) or pgid <= 1 or not hasattr(os, "killpg"):
         return False
     try:
         os.killpg(pgid, sig)
         return True
     except ProcessLookupError:
         return True
+    except PermissionError:
+        return False
     except OSError:
         return False
 
 
 def _signal_pid_group(pid: int, sig: int):
+    if not _is_valid_pid(pid) or pid <= 1:
+        return
     if not _try_killpg(pid, sig):
         with contextlib.suppress(OSError):
             os.kill(pid, sig)
 
 
 def _signal_process_group(proc: subprocess.Popen, sig: int):
+    if not _is_valid_pid(proc.pid) or proc.pid <= 1:
+        return
     if not _try_killpg(proc.pid, sig):
         with contextlib.suppress(OSError):
             proc.kill() if sig == signal.SIGKILL else proc.terminate()
@@ -103,11 +109,14 @@ def _wait_until_group_gone(pid: int, grace_sec: float) -> bool:
 
 def _terminate_pid_group(pid: int, grace_sec: float = 2.0) -> bool:
     """Escalate SIGINT -> SIGTERM -> SIGKILL for a session PID; return True iff confirmed gone."""
+    if not _is_valid_pid(pid) or pid <= 1:
+        return False
+    bounded_grace = max(0.0, min(float(grace_sec), 30.0))
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         _signal_pid_group(pid, sig)
-        if _wait_until_group_gone(pid, grace_sec):
+        if _wait_until_group_gone(pid, bounded_grace):
             return True
-    return _wait_until_group_gone(pid, grace_sec)
+    return _wait_until_group_gone(pid, bounded_grace)
 
 
 def _terminate_process_group(proc: subprocess.Popen, threads: list, grace_sec: float = 3.0):
@@ -200,7 +209,11 @@ def run_subprocess_streaming(
 
     stdout_text, stderr_text = "".join(stdout_chunks), "".join(stderr_chunks)
     if timed_out:
-        return -1, stdout_text, f"{stderr_text}\n[claude-subagent] Timed out after {timeout}s; terminated subprocess group."
+        return (
+            -1,
+            stdout_text,
+            f"{stderr_text}\n[claude-subagent] Timed out after {timeout}s; terminated subprocess group.",
+        )
     return proc.returncode, stdout_text, stderr_text
 
 
