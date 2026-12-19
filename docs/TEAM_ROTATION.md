@@ -85,6 +85,10 @@ python3 -m unittest discover -s tests -v
 ### Ops & Promo Cadence Checks
 - **Ops (`ops-lead`)**: Before each release or sprint close, inspect CI matrix health, wheel/sdist build readiness, tag/release alignment, open issues/PRs, and stale remote branches (flag merged branches for authorized cleanup; triage unmerged branches before pruning).
 - **Promo (`promo-growth`)**: Publish only to Coordinator-approved channels using verified repo facts, confirm live URLs after posting, monitor initial replies, and log exact URLs/blockers (e.g., pending 2FA) without bypassing auth gates.
+- **Anti-Spam & Channel Cadence Guardrails**:
+  - **X**: Max **1 major release post per 2–3 days** across the account (no minor patch spam); prefer a single punchy post with a 15–30s terminal recording or visual over text-only threads.
+  - **Reddit**: Max **1 most-relevant subreddit per major release** (wait `>=1–2 weeks` before posting again; never spray multiple subreddits in one day). Check post status 2–15 min after submit and immediately delete any AutoMod-removed post instead of leaving clutter.
+  - **Channel priority**: Prioritize durable search/directory channels (ClawHub, `skills.sh`, PyPI, Awesome lists, and helpful comment replies) over cold-account feed spam.
 
 ## 4. Sprint Handoff Checklist (Outgoing -> Incoming)
 
