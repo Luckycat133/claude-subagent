@@ -2,6 +2,11 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.6.4] - 2026-12-20
+
+### Changed
+- **Generalize Agent Skill wording (`SKILL.md` & `references/team-topologies.md`)**: replaced incident-specific examples with concise, general principles—preserve native Claude Code defaults unless the task or user explicitly asks for overrides, and require consent before changing models, providers, or reasoning effort.
+
 ## [0.6.3] - 2026-12-20
 
 ### Changed

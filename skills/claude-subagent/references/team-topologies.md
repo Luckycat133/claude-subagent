@@ -18,7 +18,7 @@ Subagents trade **5–15× higher token spend** and extra coordination latency f
 ### Core Division-of-Labor Principles (and Why They Matter)
 1. **Zero parent-conversation inheritance**: Each subagent starts in a fresh context window with no access to your parent chat history (even though native Claude Code loads project `CLAUDE.md` and workspace auto-memory). Writing *"do what we discussed earlier"* leaves the worker guessing; include exact file paths, contracts, raw error output, and acceptance commands directly in the brief.
 2. **Single writer per file or shared runtime**: Two concurrent workers editing the same files—or driving the same live server or desktop window—overwrite each other's changes and produce broken git state. Keep write scopes strictly disjoint, or isolate parallel writers in separate `-w <branch>` git worktrees.
-3. **Least-privilege tool scoping for read-only roles only**: Exploration and review workers produce cleaner, safer output when restricted with `--readonly` (`Read,Grep,Glob`) or `--role review`, because they cannot accidentally mutate files while investigating. Do **not** cripple implementation workers with `--bare`, `--ephemeral`, `--strict-mcp`, `--no-chrome`, artificial `--timeout`/read-line caps, unrequested `--effort` overrides, or restrictive `--agent` stubs—let implementers run full native Claude Code with persistent numbered sessions (`send <id>`) and native recursive `Agent` delegation so they can work deeply across the subsystem until verification passes.
+3. **Scope read-only roles, not implementers**: Exploration and review workers produce cleaner, safer output with `--readonly` (`Read,Grep,Glob`) or `--role review`, because they cannot accidentally mutate files while investigating. Keep implementation workers on plain native defaults with persistent numbered sessions (`send <id>`) so they retain full tools, context, and recursive delegation until verification passes.
 4. **Summary-only compression**: Subagents earn their token cost by absorbing noisy logs and wide directory scans in disposable context, returning only structured findings, exact `file:line` pointers, diff stats, and test results.
 5. **Workspace binding**: Sessions `#1`, `#2`, and `-c` bind strictly to the canonicalized `-C` (`--cwd` / `--workspace`) path, keeping multi-repo runs cleanly separated regardless of where the host orchestrator started.
 
@@ -47,7 +47,7 @@ Best for deep single-module features or iterative test-fix work.
 ### 4. Multi-Repo Fan-Out
 Best when an audit or coordinated update spans multiple repositories.
 1. Preflight `git remote -v` to separate user-owned repos from read-only third-party clones.
-2. Launch 1 plain native `claude-subagent -C <repo> "..."` per repository concurrently (zero `--bare`/`--ephemeral`/artificial `--timeout`/unrequested `--effort` flags, relying on the default unlimited timeout and persistent `#1`, `#2` sessions). Let each full native Claude Code agent read the repo deeply, spawn its own internal `Agent` workers when helpful, and iterate until checks pass.
+2. Launch 1 plain native `claude-subagent -C <repo> "..."` per repository concurrently (keeping default unlimited timeout and persistent `#1`, `#2` sessions so each repo agent works to completion without artificial limits).
 
 ### 5. Multi-Role Swarm & Sprint Rotation (Continuous Projects)
 Best for ongoing repositories managed across multiple cycles:
