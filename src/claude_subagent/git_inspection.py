@@ -28,6 +28,22 @@ def get_git_head(target_dir: str):
     return None
 
 
+def _is_inside_git_work_tree(target_dir: str) -> bool:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc = _run_git(target_dir, "rev-parse", "--is-inside-work-tree")
+        if proc.returncode == 0 and proc.stdout.strip().lower() == "true":
+            return True
+    return False
+
+
+def _get_empty_tree_hash(target_dir: str) -> str:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc = _run_git(target_dir, "hash-object", "-t", "tree", os.devnull)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
 def list_git_worktrees(target_dir: str) -> list:
     """Return list of dicts: [{'path': str, 'head': str, 'branch': str}]."""
     try:
@@ -152,6 +168,13 @@ def get_git_changes(target_dir: str, base_head: str | None = None, pre_snapshot:
             c_files, c_add, c_del = _parse_shortstat(c_diff.stdout)
             n_commits = rev_count.stdout.strip() or "1"
             commit_note = f"{n_commits} commit(s) ({c_files} file(s), +{c_add}/-{c_del})"
+        elif base_head is None and current_head:
+            rev_count = _run_git(target_dir, "rev-list", "--count", "HEAD")
+            empty_tree = _get_empty_tree_hash(target_dir)
+            c_diff = _run_git(target_dir, "diff", "--shortstat", empty_tree, "HEAD")
+            c_files, c_add, c_del = _parse_shortstat(c_diff.stdout)
+            n_commits = rev_count.stdout.strip() or "1"
+            commit_note = f"{n_commits} commit(s) ({c_files} file(s), +{c_add}/-{c_del})"
 
         if pre_snapshot is not None and len(pre_snapshot) > 0:
             delta_items = [
@@ -194,7 +217,9 @@ def capture_git_baseline(target_cwd: str, worktree_arg=None, prior_worktree_path
     """Snapshot repository HEAD, worktrees, and pre-existing dirty tree before a subagent run."""
     resolve_head = get_git_head if head_fn is None else head_fn
     base_head = resolve_head(target_cwd)
-    is_git_repo = base_head is not None
+    is_git_repo = (base_head is not None) or (
+        (head_fn is None or head_fn is get_git_head) and _is_inside_git_work_tree(target_cwd)
+    )
     active_prior_wt = prior_worktree_path if (prior_worktree_path and os.path.isdir(prior_worktree_path)) else None
     git_snap_dir = active_prior_wt or target_cwd
     return {

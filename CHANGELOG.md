@@ -2,6 +2,11 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.5.1] - 2026-12-20
+
+### Fixed
+- **Unborn-HEAD (`git init`) change & initial-commit reporting**: `capture_git_baseline()` now falls back to `git rev-parse --is-inside-work-tree` when `HEAD` is unborn (including through `runner.py`'s `head_fn=cli.get_git_head` path), and `get_git_changes()` computes initial-commit stats against the repo's own empty tree (`git hash-object -t tree <devnull>`) so SHA-1 and SHA-256 newly initialized repos both report untracked files, run-deltas, and initial commits accurately.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
