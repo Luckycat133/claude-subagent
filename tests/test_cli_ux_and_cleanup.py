@@ -603,8 +603,18 @@ class CliUxAndCleanupTests(unittest.TestCase):
         lock_path = os.path.join(self.tmp_dir, "locks", "test.json.lock")
         with file_storage._file_lock(lock_path, exclusive=True):
             self.assertTrue(os.path.isfile(lock_path))
-            with file_storage._file_lock(lock_path, exclusive=False):
-                pass
+            # Verify non-blocking contention from a second fd/process-equivalent check
+            probe_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                import fcntl
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            finally:
+                os.close(probe_fd)
+        with file_storage._file_lock(lock_path, exclusive=False):
+            self.assertTrue(os.path.isfile(lock_path))
 
         bad_json = os.path.join(self.tmp_dir, "bad.json")
         with open(bad_json, "w", encoding="utf-8") as fh:
