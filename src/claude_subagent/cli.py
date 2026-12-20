@@ -253,7 +253,7 @@ def build_command(
     crouter_path: str | None = None,
     claude_path: str | None = None,
     output_format: str = "stream-json",
-    chrome: bool = False,
+    chrome: bool | None = False,
     mcp_configs: list | None = None,
     fork_session: bool = False,
     fallback_model: str | None = None,
@@ -272,7 +272,11 @@ def build_command(
     if eff_format == "stream-json":
         claude_args.append("--verbose")
     claude_args.extend(["--permission-mode", permission_mode or "bypassPermissions"])
-    claude_args.append("--chrome" if chrome else "--no-chrome")
+    if not _has_claude_flag(extra_claude_args, "--chrome", "--no-chrome"):
+        if chrome is True:
+            claude_args.append("--chrome")
+        elif chrome is False:
+            claude_args.append("--no-chrome")
 
     if bare:
         claude_args.append("--bare")
@@ -284,10 +288,11 @@ def build_command(
     if allowed_tools and allowed_tools.strip():
         claude_args.extend(["--tools", TOOL_PRESETS.get(allowed_tools.strip().lower(), allowed_tools.strip())])
 
+    eff_effort = None if _has_claude_flag(extra_claude_args, "--effort") else effort
     for flag, val in (
         ("--disallowedTools", disallowed_tools),
         ("--agent", agent),
-        ("--effort", effort),
+        ("--effort", eff_effort),
         ("-n", title),
     ):
         _append_opt(claude_args, flag, val)

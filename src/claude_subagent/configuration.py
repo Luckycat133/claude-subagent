@@ -15,6 +15,8 @@ from .file_storage import (
     resolve_xdg_path,
 )
 
+CHROME_DEFAULTS = ("off", "inherit", "on")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 NATIVE_CLAUDE_MODEL_ALIASES = ("sonnet", "opus", "haiku", "fable")
 
 
@@ -271,11 +273,23 @@ def build_config_payload(
     permission_mode: str = "bypassPermissions",
     note: str | None = None,
     strict_mcp: bool = True,
+    chrome_default: str = "off",
+    effort: str | None = None,
 ) -> dict:
     """Create normalized schemaVersion=1 config dict."""
     norm_backend = (backend or "native").strip().lower()
     if norm_backend not in ("crouter", "native"):
         raise ValueError(f"Unsupported backend: {backend}")
+
+    norm_chrome = (chrome_default or "off").strip().lower()
+    if norm_chrome not in CHROME_DEFAULTS:
+        raise ValueError(f"Unsupported chrome default: {chrome_default}")
+
+    norm_effort = (effort or "").strip().lower() or None
+    if norm_effort == "inherit":
+        norm_effort = None
+    if norm_effort is not None and norm_effort not in EFFORT_LEVELS:
+        raise ValueError(f"Unsupported effort level: {effort}")
 
     norm_provider = (provider or ("claude" if norm_backend == "native" else "")).strip() or None
     norm_model = (model or "").strip() or None
@@ -294,6 +308,8 @@ def build_config_payload(
             "delegationMode": delegation_mode or "proactive",
             "permissionMode": permission_mode or "bypassPermissions",
             "strictMcp": bool(strict_mcp),
+            "chrome": norm_chrome,
+            "effort": norm_effort,
             "usagePolicy": (usage_policy or "").strip(),
             "scenarioOverrides": scenario_overrides or {},
         },

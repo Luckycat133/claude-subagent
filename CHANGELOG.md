@@ -2,6 +2,15 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.5.0] - 2026-12-20
+
+### Added
+- **Interactive Claude Code parity (`setup --match-cc`, `--chrome-default`, `setup --effort`)**:
+  - Added `claude-subagent setup --match-cc` preset (`strictMcp=false`, `chrome="inherit"`) so headless subagents inherit your native interactive Claude Code MCP servers, Chrome integration, `CLAUDE.md`, plugins, LSPs, hooks, memory, and settings without forcing `--strict-mcp-config` or `--no-chrome`.
+  - Added `setup --chrome-default off|inherit|on` and one-shot `--chrome` / `--no-chrome` overrides (when resolved to `inherit`, neither `--chrome` nor `--no-chrome` is emitted).
+  - Added `setup --effort low|medium|high|xhigh|max|inherit` to persist a default reasoning effort (or clear back to Claude Code / `crouter` default with `inherit`), exposed in `--dry-run`, `doctor --json`, and `--json` delivery envelopes.
+  - Guarded `extra_claude_args` passthrough (`-- --effort ...`, `-- --chrome`, `-- --no-chrome`) against emitting duplicate flags.
+
 ## [0.4.4] - 2026-12-20
 
 ### Changed

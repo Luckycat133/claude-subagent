@@ -4,6 +4,7 @@ import argparse
 import os
 
 from . import __version__
+from .configuration import CHROME_DEFAULTS, EFFORT_LEVELS
 
 TOOL_PRESETS = {
     "coding": "Bash,Edit,Read,Write,Grep,Glob",
@@ -57,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--agent", default=None, help="Invoke a specific Claude Code agent definition (from ~/.claude/agents/ or .claude/agents/)")
     parser.add_argument("--role", choices=["research", "review", "implement"], default=None, help="Quick role preset (maps to workflow-researcher/reviewer/implementer or readonly fallback)")
     parser.add_argument("-R", "--readonly", action="store_true", help="Read-only shorthand (equivalent to --allowed-tools readonly)")
-    parser.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort level for this session")
+    parser.add_argument("--effort", default=None, choices=list(EFFORT_LEVELS), help="Reasoning effort level for this session")
     parser.add_argument("--permission-mode", default=None, choices=PERMISSION_MODES, help="Claude Code permission mode override (default from config or bypassPermissions)")
     parser.add_argument("--budget", default=None, help="Max budget in USD (e.g. 0.50)")
     parser.add_argument("--timeout", type=int, default=None, help="Optional command timeout in seconds (default: none / unlimited; pass 0 to disable)")
@@ -72,7 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strict-mcp", "--strict-mcp-config", dest="strict_mcp", action="store_true", help="Skip external MCP servers via native --strict-mcp-config (enabled by default)")
     parser.add_argument("--with-mcp", action="store_true", help="Load global/project MCP servers instead of skipping them via --strict-mcp-config")
     parser.add_argument("--mcp-config", action="append", default=None, help="Load specific MCP config JSON file or string (repeatable, implies --strict-mcp-config)")
-    parser.add_argument("--chrome", action="store_true", help="Enable Claude in Chrome integration (disabled via --no-chrome by default)")
+    parser.add_argument("--chrome", dest="chrome", action="store_true", default=None, help="Enable Claude in Chrome integration")
+    parser.add_argument("--no-chrome", dest="chrome", action="store_false", help="Disable Claude in Chrome integration")
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress live progress lines emitted to stderr")
     parser.add_argument("--json", dest="json_output", action="store_true", help="Emit structured machine-readable JSON delivery envelope to stdout")
     parser.add_argument("--raw-json", action="store_true", help="Print raw Claude JSON result payload instead of formatted report")

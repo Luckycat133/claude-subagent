@@ -11,6 +11,34 @@ import uuid
 from .configuration import format_setup_required_message
 
 
+def _resolve_chrome_mode(chrome: bool | None, policies: dict) -> bool | None:
+    if chrome is True:
+        return True
+    if chrome is False:
+        return False
+    pol_chrome = (policies or {}).get("chrome", "off")
+    if pol_chrome is True:
+        return True
+    if pol_chrome is False:
+        return False
+    norm = str(pol_chrome).strip().lower() if pol_chrome is not None else "off"
+    if norm == "on":
+        return True
+    if norm == "inherit":
+        return None
+    return False
+
+
+def _resolve_effort(effort: str | None, policies: dict) -> str | None:
+    val = effort if effort is not None else (policies or {}).get("effort")
+    if val is None:
+        return None
+    norm = str(val).strip().lower()
+    if not norm or norm == "inherit":
+        return None
+    return norm
+
+
 def _resolve_mcp_strictness(with_mcp: bool, strict_mcp: bool, mcp_configs: list | None, policies: dict) -> bool:
     return False if with_mcp else (True if (strict_mcp or mcp_configs) else bool(policies.get("strictMcp", True)))
 
@@ -41,7 +69,7 @@ def execute_subagent(
     prompt: str, cwd: str | None = None, resume: str | None = None, continue_session: bool = False,
     worktree: str | None = None, model: str | None = None, provider: str | None = None, budget: float | None = None,
     timeout: int | None = None, bare: bool = False, strict_mcp: bool = False, with_mcp: bool = False,
-    mcp_configs: list | None = None, chrome: bool = False, allowed_tools: str | None = None,
+    mcp_configs: list | None = None, chrome: bool | None = None, allowed_tools: str | None = None,
     disallowed_tools: str | None = None, agent: str | None = None, role: str | None = None, readonly: bool = False,
     effort: str | None = None, title: str | None = None, add_dirs: list | None = None,
     append_system_prompt: str | None = None, permission_mode: str | None = None,
@@ -92,8 +120,11 @@ def execute_subagent(
     if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(extra_claude_args, "--model"):
         eff_model = cli.resolve_crouter_model(eff_provider, eff_model, crouter_path=resolved_crouter) or eff_model
 
+    policies = (config or {}).get("policies") or {}
     eff_permission_mode = permission_mode or cfg_perm or "bypassPermissions"
-    eff_strict_mcp = _resolve_mcp_strictness(with_mcp, strict_mcp, mcp_configs, (config or {}).get("policies") or {})
+    eff_strict_mcp = _resolve_mcp_strictness(with_mcp, strict_mcp, mcp_configs, policies)
+    eff_chrome = _resolve_chrome_mode(chrome, policies)
+    eff_effort = _resolve_effort(effort, policies)
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
 
     target_session_uuid, target_numeric_id, target_title, prior_worktree_path, prior_model, sess_err = _resolve_session_target(
@@ -112,8 +143,8 @@ def execute_subagent(
             resume_uuid=target_session_uuid, continue_session=continue_session, session_id=pre_session_uuid,
             worktree=worktree, budget=budget, bare=bare, strict_mcp=eff_strict_mcp,
             allowed_tools=eff_allowed_tools, disallowed_tools=disallowed_tools, agent=eff_agent,
-            effort=effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
-            permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=chrome,
+            effort=eff_effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
+            permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=eff_chrome,
             mcp_configs=mcp_configs, fork_session=fork_session, fallback_model=fallback_model,
             json_schema=resolved_schema, no_session_persistence=ephemeral, extra_claude_args=extra_claude_args,
         )
@@ -125,7 +156,7 @@ def execute_subagent(
             "cwd": target_cwd, "routeSource": route_source, "backend": eff_backend,
             "provider": eff_provider, "model": eff_model, "agent": eff_agent,
             "allowedTools": eff_allowed_tools, "permissionMode": eff_permission_mode,
-            "strictMcp": eff_strict_mcp, "chrome": chrome, "ephemeral": ephemeral,
+            "strictMcp": eff_strict_mcp, "chrome": eff_chrome, "effort": eff_effort, "ephemeral": ephemeral,
             "forkSession": fork_session, "sessionId": target_session_uuid or pre_session_uuid,
             "command": cmd, "shell": " ".join(shlex.quote(x) for x in cmd),
         })
@@ -281,7 +312,8 @@ def execute_subagent(
                 "prior_model": prior_model,
                 "actual_model": actual_model,
                 "eff_strict_mcp": eff_strict_mcp,
-                "chrome": chrome,
+                "chrome": eff_chrome,
+                "effort": eff_effort,
                 "elapsed_sec": elapsed_sec,
                 "payload": payload,
                 "effective_turns": effective_turns,

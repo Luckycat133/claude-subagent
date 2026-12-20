@@ -39,7 +39,7 @@ Built for **Antigravity**, **Codex**, **Cursor**, **Windsurf**, **Gemini CLI**, 
 
 ## Key Features
 
-- **Zero-ceremony headless CLI**: Spawn with `claude-subagent "do X"`, `claude-subagent -C /repo -R "..."`, or `claude-subagent -w "..."` (or piped `stdin`). Defaults enable `--strict-mcp-config`, `--no-chrome`, `bypassPermissions`, and auto-derived titles.
+- **Zero-ceremony headless CLI (with optional native CC parity)**: Spawn with `claude-subagent "do X"`, `claude-subagent -C /repo -R "..."`, or `claude-subagent -w "..."` (or piped `stdin`). Out-of-the-box defaults keep cold starts lean (`--strict-mcp-config`, `--no-chrome`, `bypassPermissions`), or run `claude-subagent setup --match-cc [--effort high]` once to inherit your exact interactive Claude Code MCPs, Chrome setting, plugins, `CLAUDE.md`, memory, and reasoning effort.
 - **Target-workspace session binding (IDE-agnostic)**: Numbered sessions (`#1`, `#2`, `-c`, `send`, `fork`, `ps`, `show`, `stop`, `rm`) bind strictly to the target directory (`-C` / `--cwd` / `--workspace`) canonicalized via `realpath`. Works identically across every IDE without host-specific adapters (`ps --all` lists across all tracked workspaces).
 - **Native-style worker verbs & observability**: `send <id> "msg"`, `fork <id> "msg"`, `ps [--all] [--status S] [--limit N] [--sort recent|id] [--prune]`, `sessions prune [--all]`, `show <id>`, `stop <id>`, `rm <id>`, `models`, `doctor --json`, and structured `--json` output backed by real-time `stream-json` `stderr` progress.
 - **Flexible model selection with preserved default**: Keeps your persisted default route while supporting one-shot `-m <model>` overrides (`sonnet`/`opus`/`haiku`/`fable`/`claude-*` auto-route to native `claude`; other model IDs inherit your saved provider), `--provider <p>`, and `--fallback-model`.
@@ -155,7 +155,7 @@ claude-subagent rm 1 -C /path/to/repo
 | `claude-subagent sessions <action>` | Manage sessions (`list`, `show`, `stop`, `delete`, `clear`, `prune`) | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |
 | `claude-subagent models` | List saved default, native aliases & `crouter` providers | `--json` |
 | `claude-subagent doctor` | Read-only health check for config, binaries & sessions | `-C`, `--json` |
-| `claude-subagent setup` | Discover routes & persist default config | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--strict-mcp-default`, `--with-mcp-default`, `--replace`, `--json` |
+| `claude-subagent setup` | Discover routes & persist default config | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--strict-mcp-default`, `--with-mcp-default`, `--chrome-default`, `--effort`, `--match-cc`, `--replace`, `--json` |
 | `claude-subagent config <action>` | Inspect or reset persisted config (`show`, `path`, `reset`) | — |
 
 For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`) and environment variables, see [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md).

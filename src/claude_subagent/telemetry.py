@@ -339,6 +339,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
                 "model": resolved_model,
                 "strictMcp": outcome["eff_strict_mcp"],
                 "chrome": outcome["chrome"],
+                "effort": outcome.get("effort"),
             },
             "metrics": {
                 "elapsedSec": round(elapsed_sec, 2),
