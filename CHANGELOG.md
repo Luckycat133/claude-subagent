@@ -2,6 +2,13 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.6.1] - 2026-12-20
+
+### Added
+- **Generic persistent default `claude` args (`setup --claude-args`)**:
+  - Keep pure native interactive Claude Code (`claudeArgs: []`) as the out-of-the-box default, while giving users one clean generic knob to customize or disable default Claude flags persistently (e.g., `claude-subagent setup --claude-args "--no-chrome --strict-mcp-config"`, or `""` to clear back to native defaults).
+  - Supports single leading-dash values with space syntax (`--claude-args "--no-chrome"`), deduplicates and overrides conflicting flags cleanly when one-shot `--chrome`/`--no-chrome`/`--effort`/`--with-mcp` or `-- <extra>` args are passed, and keeps `--dry-run` / JSON metadata consistent with the effective command.
+
 ## [0.6.0] - 2026-12-20
 
 ### Changed

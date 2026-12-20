@@ -33,6 +33,50 @@ def _resolve_session_target(
     return entry["session_id"], (None if fork_session else entry.get("id")), entry.get("title"), entry.get("worktree_path"), prior_model, None
 
 
+def _merge_default_claude_args(
+    saved_args: list | None,
+    extra_claude_args: list | None,
+    *,
+    chrome: bool | None = None,
+    effort: str | None = None,
+    with_mcp: bool = False,
+) -> list:
+    from . import cli
+
+    tokens = [x for x in saved_args if isinstance(x, str) and x.strip()] if isinstance(saved_args, (list, tuple)) else []
+    extra = list(extra_claude_args or [])
+
+    strip_chrome = chrome is not None or cli._has_claude_flag(extra, "--chrome", "--no-chrome")
+    strip_effort = bool(effort) or cli._has_claude_flag(extra, "--effort")
+    strip_strict_mcp = bool(with_mcp)
+
+    filtered = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if strip_chrome and (
+            tok in ("--chrome", "--no-chrome")
+            or tok.startswith("--chrome=")
+            or tok.startswith("--no-chrome=")
+        ):
+            i += 1
+            continue
+        if strip_effort:
+            if tok == "--effort":
+                i += 2 if (i + 1 < len(tokens) and not tokens[i + 1].startswith("-")) else 1
+                continue
+            if tok.startswith("--effort="):
+                i += 1
+                continue
+        if strip_strict_mcp and (tok == "--strict-mcp-config" or tok.startswith("--strict-mcp-config=")):
+            i += 1
+            continue
+        filtered.append(tok)
+        i += 1
+
+    return filtered + extra
+
+
 def execute_subagent(
     prompt: str, cwd: str | None = None, resume: str | None = None, continue_session: bool = False,
     worktree: str | None = None, model: str | None = None, provider: str | None = None, budget: float | None = None,
@@ -84,13 +128,29 @@ def execute_subagent(
     except ValueError as e:
         return error_result(str(e), f"Error: {e}")
 
-    has_agent = bool(eff_agent) or cli._has_claude_flag(extra_claude_args, "--agent")
-    if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(extra_claude_args, "--model"):
+    saved_claude_args = ((config or {}).get("policies") or {}).get("claudeArgs")
+    merged_extra_claude_args = _merge_default_claude_args(
+        saved_claude_args,
+        extra_claude_args,
+        chrome=chrome,
+        effort=effort,
+        with_mcp=with_mcp,
+    )
+
+    has_agent = bool(eff_agent) or cli._has_claude_flag(merged_extra_claude_args, "--agent")
+    if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(merged_extra_claude_args, "--model"):
         eff_model = cli.resolve_crouter_model(eff_provider, eff_model, crouter_path=resolved_crouter) or eff_model
 
     eff_permission_mode = permission_mode or cfg_perm or "bypassPermissions"
-    eff_strict_mcp = False if with_mcp else bool(strict_mcp or mcp_configs)
+    eff_strict_mcp = False if with_mcp else (
+        bool(strict_mcp or mcp_configs) or cli._has_claude_flag(merged_extra_claude_args, "--strict-mcp-config")
+    )
     eff_chrome = chrome
+    if eff_chrome is None:
+        if cli._has_claude_flag(merged_extra_claude_args, "--chrome"):
+            eff_chrome = True
+        elif cli._has_claude_flag(merged_extra_claude_args, "--no-chrome"):
+            eff_chrome = False
     eff_effort = effort
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
 
@@ -113,7 +173,7 @@ def execute_subagent(
             effort=eff_effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
             permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=eff_chrome,
             mcp_configs=mcp_configs, fork_session=fork_session, fallback_model=fallback_model,
-            json_schema=resolved_schema, no_session_persistence=ephemeral, extra_claude_args=extra_claude_args,
+            json_schema=resolved_schema, no_session_persistence=ephemeral, extra_claude_args=merged_extra_claude_args,
         )
     except ValueError as e:
         return error_result(str(e), f"Error: {e}")
@@ -125,6 +185,7 @@ def execute_subagent(
             "allowedTools": eff_allowed_tools, "permissionMode": eff_permission_mode,
             "strictMcp": eff_strict_mcp, "chrome": eff_chrome, "effort": eff_effort, "ephemeral": ephemeral,
             "forkSession": fork_session, "sessionId": target_session_uuid or pre_session_uuid,
+            "claudeArgs": merged_extra_claude_args,
             "command": cmd, "shell": " ".join(shlex.quote(x) for x in cmd),
         })
 

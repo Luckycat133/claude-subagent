@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 
 from . import __version__
@@ -33,6 +34,25 @@ def _parse_scenario_args(items: list, existing: dict | None = None) -> dict:
     return out
 
 
+def _normalize_setup_argv(argv: list) -> list:
+    """Allow `--claude-args '--no-chrome'` (single leading-dash flag) without requiring `=`."""
+    out = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--claude-args" and i + 1 < len(argv):
+            out.append(f"--claude-args={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _safe_claude_args(value) -> list:
+    return [x for x in value if isinstance(x, str) and x.strip()] if isinstance(value, (list, tuple)) else []
+
+
 def handle_setup(argv: list) -> int:
     from . import cli
 
@@ -50,9 +70,14 @@ def handle_setup(argv: list) -> int:
     parser.add_argument("--usage-policy", default=None, help="Free-form delegation/usage rules or reminders saved for agents")
     parser.add_argument("--scenario", action="append", default=None, help="Optional per-agent/scenario route override as name=provider:model (repeatable)")
     parser.add_argument("--note", default=None, help="Optional human note recorded in config")
+    parser.add_argument(
+        "--claude-args",
+        default=None,
+        help="Optional persistent default flags appended to `claude` (shell-quoted string, e.g. '--no-chrome --strict-mcp-config'; pass '' to clear)",
+    )
     parser.add_argument("--replace", action="store_true", help="Replace existing configuration instead of merging partial flags")
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
     env_info = cli.discover_environment()
     if args.discover:
         print(cli._dump_json(env_info) if args.as_json else format_discovery_report(env_info))
@@ -60,7 +85,7 @@ def handle_setup(argv: list) -> int:
 
     write_vals = (
         args.backend, args.provider, args.model, args.delegation_mode, args.permission_mode,
-        args.usage_policy, args.scenario, args.note,
+        args.usage_policy, args.scenario, args.note, args.claude_args,
     )
     if all(v is None for v in write_vals):
         if not sys.stdin.isatty():
@@ -85,6 +110,12 @@ def handle_setup(argv: list) -> int:
     existing_pol = existing.get("policies") or {}
     try:
         scenarios = _parse_scenario_args(args.scenario, existing=existing_pol.get("scenarioOverrides") or {})
+        if args.claude_args is None:
+            claude_args = [] if args.replace else _safe_claude_args(existing_pol.get("claudeArgs"))
+        elif args.claude_args == "":
+            claude_args = []
+        else:
+            claude_args = shlex.split(args.claude_args)
     except ValueError as e:
         return cli._print_cli_error(f"Error: {e}", as_json=args.as_json)
 
@@ -102,6 +133,7 @@ def handle_setup(argv: list) -> int:
         scenario_overrides=scenarios,
         permission_mode=args.permission_mode if args.permission_mode is not None else existing_pol.get("permissionMode", "bypassPermissions"),
         note=args.note if args.note is not None else existing_route.get("note"),
+        claude_args=claude_args,
     )
     path = cli.save_config(cfg)
     if args.as_json:
@@ -117,7 +149,7 @@ def handle_config(argv: list) -> int:
 
     parser = argparse.ArgumentParser(prog="claude-subagent config", description="Inspect or reset persistent claude-subagent configuration.")
     parser.add_argument("action", choices=["show", "path", "reset"], help="Config action")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     if args.action == "path":
         print(cli.get_config_path())
@@ -142,7 +174,7 @@ def handle_models(argv: list) -> int:
         description="List saved default route, native Claude aliases, and configured crouter provider models.",
     )
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     env_info = cli.discover_environment()
     default_route = (env_info.get("config") or {}).get("defaultRoute")
@@ -185,7 +217,7 @@ def handle_doctor(argv: list) -> int:
     )
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     target_cwd = cli.normalize_workspace(args.cwd)
     env_info = cli.discover_environment()
@@ -217,6 +249,7 @@ def handle_doctor(argv: list) -> int:
                 "permissionMode": policies.get("permissionMode") if cfg else None,
                 "usagePolicy": policies.get("usagePolicy") if cfg else None,
                 "scenarioOverrides": policies.get("scenarioOverrides", {}) if cfg else {},
+                "claudeArgs": _safe_claude_args(policies.get("claudeArgs")) if cfg else [],
             },
             "claude": env_info["claude"],
             "crouter": env_info["crouter"],
@@ -235,6 +268,9 @@ def handle_doctor(argv: list) -> int:
         )
         if policies.get("usagePolicy"):
             lines.append(f"- **Usage Policy**: {policies['usagePolicy']}")
+        saved_claude_args = _safe_claude_args(policies.get("claudeArgs"))
+        if saved_claude_args:
+            lines.append(f"- **Claude Args**: `{' '.join(saved_claude_args)}`")
     else:
         lines.append("- **Next Step**: Run `claude-subagent setup --discover` and persist a default route.")
     lines.append(
@@ -356,7 +392,7 @@ def handle_sessions(argv: list) -> int:
     parser.add_argument("--sort", default=None, choices=["id", "recent"], help="Sort sessions (id, recent)")
     parser.add_argument("--prune", action="store_true", help="Reconcile stale dead-PID running sessions before listing")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     if args.status is not None:
         try:

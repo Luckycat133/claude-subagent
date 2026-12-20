@@ -262,6 +262,21 @@ def format_setup_required_message(env_info: dict) -> str:
     ])
 
 
+def _normalize_claude_args(claude_args) -> list:
+    if claude_args is None:
+        return []
+    if not isinstance(claude_args, (list, tuple)):
+        raise ValueError("claude_args must be a list or tuple of strings.")
+    normalized = []
+    for item in claude_args:
+        if not isinstance(item, str):
+            raise ValueError("claude_args entries must be strings.")
+        text = item.strip()
+        if text:
+            normalized.append(text)
+    return normalized
+
+
 def build_config_payload(
     backend: str,
     provider: str | None = None,
@@ -271,6 +286,7 @@ def build_config_payload(
     scenario_overrides: dict | None = None,
     permission_mode: str = "bypassPermissions",
     note: str | None = None,
+    claude_args: list | None = None,
 ) -> dict:
     """Create normalized schemaVersion=1 config dict."""
     norm_backend = (backend or "native").strip().lower()
@@ -279,6 +295,7 @@ def build_config_payload(
 
     norm_provider = (provider or ("claude" if norm_backend == "native" else "")).strip() or None
     norm_model = (model or "").strip() or None
+    norm_claude_args = _normalize_claude_args(claude_args)
 
     return {
         "schemaVersion": 1,
@@ -295,6 +312,7 @@ def build_config_payload(
             "permissionMode": permission_mode or "bypassPermissions",
             "usagePolicy": (usage_policy or "").strip(),
             "scenarioOverrides": scenario_overrides or {},
+            "claudeArgs": norm_claude_args,
         },
     }
 

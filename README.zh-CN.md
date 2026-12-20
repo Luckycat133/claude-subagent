@@ -134,7 +134,7 @@ claude-subagent rm 1 -C /path/to/repo
 | `claude-subagent sessions <action>` | 会话管理子命令（`list`, `show`, `stop`, `delete`, `clear`, `prune`） | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |
 | `claude-subagent models` | 列出默认路由、原生别名与 `crouter` 供应商 | `--json` |
 | `claude-subagent doctor` | 只读健康检查（配置、二进制、路由与会话摘要） | `-C`, `--json` |
-| `claude-subagent setup` | 探测模型并持久化默认配置 | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--replace`, `--json` |
+| `claude-subagent setup` | 探测模型并持久化默认配置 | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--claude-args`, `--replace`, `--json` |
 | `claude-subagent config <action>` | 查看或重置持久化配置（`show`, `path`, `reset`） | — |
 
 完整参数（`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--strict-mcp`, `--mcp-config`, `--chrome`, `--no-chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`）与环境变量见 [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md)。

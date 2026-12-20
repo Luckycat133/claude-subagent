@@ -83,6 +83,10 @@ claude-subagent --mcp-config ./mcp.json "Run targeted MCP workflow..."
 claude-subagent --chrome "Force Chrome on for this run..."
 claude-subagent --no-chrome "Force Chrome off for this run..."
 
+# Optional persistent customization of default `claude` flags (empty by default):
+claude-subagent setup --claude-args "--no-chrome --strict-mcp-config"
+claude-subagent setup --claude-args ""   # clear back to pure native CC defaults
+
 # Raw passthrough to native `claude` flags after `--`:
 claude-subagent "Quick check" -- --disable-slash-commands
 ```
@@ -101,7 +105,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 - `claude-subagent sessions [list|show <id>|stop <id>|delete <id>|clear|prune] [--all] [--status S] [--limit N] [--sort recent|id] [--prune] [-C|--cwd|--workspace <dir>] [--json]`
 - `claude-subagent models [--json]`
 - `claude-subagent doctor [-C|--cwd|--workspace <dir>] [--json]`
-- `claude-subagent setup [--discover] [--json] [--backend ...] [--provider ...] [-m|--model ...] [--delegation-mode ...] [--permission-mode ...] [--usage-policy ...] [--scenario name=provider:model] [--note ...] [--replace]`
+- `claude-subagent setup [--discover] [--json] [--backend ...] [--provider ...] [-m|--model ...] [--delegation-mode ...] [--permission-mode ...] [--usage-policy ...] [--scenario name=provider:model] [--claude-args "<flags>"] [--note ...] [--replace]`
 - `claude-subagent config show | path | reset`
 
 ### Execution Flags

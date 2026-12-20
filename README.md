@@ -155,7 +155,7 @@ claude-subagent rm 1 -C /path/to/repo
 | `claude-subagent sessions <action>` | Manage sessions (`list`, `show`, `stop`, `delete`, `clear`, `prune`) | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |
 | `claude-subagent models` | List saved default, native aliases & `crouter` providers | `--json` |
 | `claude-subagent doctor` | Read-only health check for config, binaries & sessions | `-C`, `--json` |
-| `claude-subagent setup` | Discover routes & persist default config | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--replace`, `--json` |
+| `claude-subagent setup` | Discover routes & persist default config | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--claude-args`, `--replace`, `--json` |
 | `claude-subagent config <action>` | Inspect or reset persisted config (`show`, `path`, `reset`) | — |
 
 For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--strict-mcp`, `--mcp-config`, `--chrome`, `--no-chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`) and environment variables, see [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md).

@@ -279,7 +279,7 @@ def build_command(
 
     if bare:
         claude_args.append("--bare")
-    if strict_mcp:
+    if strict_mcp and not _has_claude_flag(extra_claude_args, "--strict-mcp-config"):
         claude_args.append("--strict-mcp-config")
     for cfg in mcp_configs or []:
         _append_opt(claude_args, "--mcp-config", cfg)

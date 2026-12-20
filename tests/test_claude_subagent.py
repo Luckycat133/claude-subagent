@@ -1002,6 +1002,162 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertIn("low", cmd_pass)
         self.assertNotIn("high", cmd_pass)
 
+    def test_persistent_claude_args_setup_overrides_clear_and_errors(self):
+        # Default dry-run keeps claudeArgs empty and zero extra flags
+        rc_def, out_def = cli.execute_subagent(
+            prompt="hi", cwd=self.tmp_dir, allow_unconfigured=True, dry_run=True
+        )
+        self.assertEqual(rc_def, 0)
+        def_data = json.loads(out_def)
+        self.assertEqual(def_data["claudeArgs"], [])
+
+        # setup --claude-args persists list and appends to claude command on dry-run
+        setup_proc = run_cli_subprocess(
+            [
+                "setup",
+                "--backend", "native",
+                "--provider", "claude",
+                "--model", "sonnet",
+                "--claude-args", "--no-chrome --strict-mcp-config",
+                "--json",
+            ],
+            env=self._clean_cli_env(),
+        )
+        self.assertEqual(setup_proc.returncode, 0, setup_proc.stderr)
+        setup_data = json.loads(setup_proc.stdout)
+        self.assertEqual(
+            setup_data["config"]["policies"]["claudeArgs"],
+            ["--no-chrome", "--strict-mcp-config"],
+        )
+
+        # doctor --json surfaces claudeArgs; markdown surfaces it when non-empty
+        doc_json_proc = run_cli_subprocess(["doctor", "--cwd", self.tmp_dir, "--json"], env=self._clean_cli_env())
+        self.assertEqual(doc_json_proc.returncode, 0)
+        doc_json = json.loads(doc_json_proc.stdout)
+        self.assertEqual(doc_json["policies"]["claudeArgs"], ["--no-chrome", "--strict-mcp-config"])
+
+        doc_md_proc = run_cli_subprocess(["doctor", "--cwd", self.tmp_dir], env=self._clean_cli_env())
+        self.assertEqual(doc_md_proc.returncode, 0)
+        self.assertIn("--no-chrome --strict-mcp-config", doc_md_proc.stdout)
+
+        # dry-run appends saved claudeArgs without duplicate --strict-mcp-config
+        rc_dry, out_dry = cli.execute_subagent(
+            prompt="hi", cwd=self.tmp_dir, strict_mcp=True, dry_run=True
+        )
+        self.assertEqual(rc_dry, 0)
+        dry_data = json.loads(out_dry)
+        self.assertEqual(dry_data["claudeArgs"], ["--no-chrome", "--strict-mcp-config"])
+        self.assertEqual(dry_data["command"].count("--strict-mcp-config"), 1)
+        self.assertIn("--no-chrome", dry_data["command"])
+
+        # One-shot --chrome overrides saved --no-chrome; --with-mcp strips --strict-mcp-config
+        rc_ov, out_ov = cli.execute_subagent(
+            prompt="hi", cwd=self.tmp_dir, chrome=True, with_mcp=True, dry_run=True
+        )
+        self.assertEqual(rc_ov, 0)
+        ov_data = json.loads(out_ov)
+        self.assertNotIn("--no-chrome", ov_data["claudeArgs"])
+        self.assertNotIn("--strict-mcp-config", ov_data["claudeArgs"])
+        self.assertIn("--chrome", ov_data["command"])
+        self.assertNotIn("--no-chrome", ov_data["command"])
+        self.assertNotIn("--strict-mcp-config", ov_data["command"])
+
+        # Persist --effort medium, then verify --effort high and -- --effort low override cleanly
+        cfg = cli.load_config()
+        cfg["policies"]["claudeArgs"] = ["--effort", "medium", "--no-chrome"]
+        cli.save_config(cfg)
+
+        rc_eff, out_eff = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, effort="high", dry_run=True)
+        self.assertEqual(rc_eff, 0)
+        eff_data = json.loads(out_eff)
+        self.assertNotIn("medium", eff_data["claudeArgs"])
+        self.assertEqual(eff_data["command"].count("--effort"), 1)
+        self.assertIn("high", eff_data["command"])
+
+        merged_passthrough = cli.execute_subagent(
+            prompt="hi",
+            cwd=self.tmp_dir,
+            extra_claude_args=["--effort", "low"],
+            dry_run=True,
+        )
+        self.assertEqual(merged_passthrough[0], 0)
+        pass_data = json.loads(merged_passthrough[1])
+        self.assertEqual(pass_data["claudeArgs"], ["--no-chrome", "--effort", "low"])
+        self.assertEqual(pass_data["command"].count("--effort"), 1)
+        self.assertIn("low", pass_data["command"])
+        self.assertNotIn("medium", pass_data["command"])
+
+        # Partial merge preserves claudeArgs; --replace resets to []
+        merge_proc = run_cli_subprocess(
+            ["setup", "--note", "updated note", "--json"],
+            env=self._clean_cli_env(),
+        )
+        self.assertEqual(merge_proc.returncode, 0)
+        self.assertEqual(
+            json.loads(merge_proc.stdout)["config"]["policies"]["claudeArgs"],
+            ["--effort", "medium", "--no-chrome"],
+        )
+
+        replace_proc = run_cli_subprocess(
+            ["setup", "--backend", "native", "--provider", "claude", "--replace", "--json"],
+            env=self._clean_cli_env(),
+        )
+        self.assertEqual(replace_proc.returncode, 0)
+        self.assertEqual(json.loads(replace_proc.stdout)["config"]["policies"]["claudeArgs"], [])
+
+        # Single leading-dash flag works with space syntax (`--claude-args "--no-chrome"`) AND clears with ""
+        re_setup_proc = run_cli_subprocess(
+            ["setup", "--backend", "native", "--provider", "claude", "--claude-args", "--no-chrome", "--json"],
+            env=self._clean_cli_env(),
+        )
+        self.assertEqual(re_setup_proc.returncode, 0, re_setup_proc.stderr)
+        self.assertEqual(json.loads(re_setup_proc.stdout)["config"]["policies"]["claudeArgs"], ["--no-chrome"])
+
+        # Dry-run metadata reflects saved --no-chrome / --strict-mcp-config accurately
+        d_saved = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, dry_run=True)[1])
+        self.assertFalse(d_saved["chrome"])
+        self.assertFalse(d_saved["strictMcp"])
+
+        cfg_strict = cli.load_config()
+        cfg_strict["policies"]["claudeArgs"] = ["--strict-mcp-config", "--effort", "--no-chrome"]
+        cli.save_config(cfg_strict)
+        d_strict = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, effort="high", dry_run=True)[1])
+        self.assertTrue(d_strict["strictMcp"])
+        self.assertIn("--no-chrome", d_strict["claudeArgs"])  # adjacent flag not swallowed by bare --effort
+
+        # Corrupted non-list claudeArgs in config.json never crashes setup/doctor/dry-run
+        cfg_bad = cli.load_config()
+        cfg_bad["policies"]["claudeArgs"] = "--corrupted-string"
+        cli.save_config(cfg_bad)
+        d_bad = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, dry_run=True)[1])
+        self.assertEqual(d_bad["claudeArgs"], [])
+        doc_bad = run_cli_subprocess(["doctor", "--cwd", self.tmp_dir, "--json"], env=self._clean_cli_env())
+        self.assertEqual(doc_bad.returncode, 0)
+        self.assertEqual(json.loads(doc_bad.stdout)["policies"]["claudeArgs"], [])
+
+        clear_proc = run_cli_subprocess(
+            ["setup", "--claude-args", "", "--json"],
+            env=self._clean_cli_env(),
+        )
+        self.assertEqual(clear_proc.returncode, 0)
+        self.assertEqual(json.loads(clear_proc.stdout)["config"]["policies"]["claudeArgs"], [])
+
+        # Invalid unmatched quote in --claude-args returns exit 1 cleanly (text and --json)
+        bad_txt = subprocess.run(
+            [os.path.join(REPO_ROOT_STR, "bin", "claude-subagent"), "setup", "--claude-args", "--no-chrome 'unclosed"],
+            capture_output=True, text=True, check=False, env=self._clean_cli_env(),
+        )
+        self.assertEqual(bad_txt.returncode, 1)
+
+        bad_json = subprocess.run(
+            [os.path.join(REPO_ROOT_STR, "bin", "claude-subagent"), "setup", "--claude-args", "--no-chrome 'unclosed", "--json"],
+            capture_output=True, text=True, check=False, env=self._clean_cli_env(),
+        )
+        self.assertEqual(bad_json.returncode, 1)
+        bad_payload = json.loads(bad_json.stdout)
+        self.assertFalse(bad_payload["ok"])
+        self.assertIn("error", bad_payload)
+
 
 if __name__ == "__main__":
     unittest.main()
