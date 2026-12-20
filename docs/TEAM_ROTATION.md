@@ -86,9 +86,9 @@ python3 -m unittest discover -s tests -v
 - **Ops (`ops-lead`)**: Before each release or sprint close, inspect CI matrix health, wheel/sdist build readiness, tag/release alignment, open issues/PRs, and stale remote branches (flag merged branches for authorized cleanup; triage unmerged branches before pruning).
 - **Promo (`promo-growth`)**: Publish only to Coordinator-approved channels using verified repo facts, confirm live URLs after posting, monitor initial replies, and log exact URLs/blockers (e.g., pending 2FA) without bypassing auth gates.
 - **Anti-Spam & Channel Cadence Guardrails**:
-  - **X**: Max **1 major release post per 2–3 days** across the account (no minor patch spam); prefer a single punchy post with a 15–30s terminal recording or visual over text-only threads.
-  - **Reddit**: Max **1 most-relevant subreddit per major release** (wait `>=1–2 weeks` before posting again; never spray multiple subreddits in one day). Check post status 2–15 min after submit and immediately delete any AutoMod-removed post instead of leaving clutter.
-  - **Channel priority**: Prioritize durable search/directory channels (ClawHub, `skills.sh`, PyPI, Awesome lists, and helpful comment replies) over cold-account feed spam.
+  - **X**: Max **1 post per day** (`>= 24h`) across the account; prefer a punchy release/feature post with a visual or terminal recording over repetitive filler threads.
+  - **Reddit**: Max **1 post per subreddit per day** (`>= 24h` per subreddit); tailor copy to each community rather than spraying identical text across unrelated subs. Check post status 2–15 min after submit and immediately delete any AutoMod-removed post instead of leaving clutter.
+  - **Channel priority**: Combine daily X / per-subreddit Reddit updates with durable search/directory channels (ClawHub, `skills.sh`, PyPI, Awesome lists, Hacker News / V2EX / Linux.do / Dev.to when logged in, and helpful comment replies).
 
 ## 4. Sprint Handoff Checklist (Outgoing -> Incoming)
 
