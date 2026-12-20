@@ -2,6 +2,11 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.4.4] - 2026-12-20
+
+### Changed
+- **Skill best-practice polish & A/B eval verification (`skill-creator`)**: broadened `SKILL.md` frontmatter `description` for stronger trigger coverage across multi-agent/swarm planning, strong-vs-weak prompting, and model tiering; reframed rigid imperatives across `SKILL.md` and `references/team-topologies.md` to explain the underlying rationale ("explain the why"); added explicit "when to read" cues on all 3 reference links; verified with `quick_validate.py` and a 3-scenario A/B behavioral benchmark (`100%` pass rate vs `75%` on `v0.4.2`).
+
 ## [0.4.3] - 2026-12-20
 
 ### Added
