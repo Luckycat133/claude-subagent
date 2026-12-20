@@ -4,7 +4,7 @@ import argparse
 import os
 
 from . import __version__
-from .configuration import CHROME_DEFAULTS, EFFORT_LEVELS
+from .configuration import EFFORT_LEVELS
 
 TOOL_PRESETS = {
     "coding": "Bash,Edit,Read,Write,Grep,Glob",
@@ -20,8 +20,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="claude-subagent",
         description=(
-            "Native-grade headless Claude Code subagent runner with target-workspace session binding, "
-            "flexible model selection, fast headless defaults, live progress streaming, and git worktree isolation.\n\n"
+            "Native-grade Claude Code subagent runner with target-workspace session binding, "
+            "flexible model selection, live progress streaming, and git worktree isolation.\n\n"
             "Quick commands:\n"
             "  claude-subagent \"<task>\"                        Spawn in current dir (or pass -C <dir>)\n"
             "  claude-subagent -C <dir> \"<task>\"               Spawn bound to target workspace <dir>\n"
@@ -70,11 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--append-system-prompt", default=None, help="Append instructions to the default Claude Code system prompt")
     parser.add_argument("--json-schema", default=None, help="JSON Schema string or path to a schema file for structured output (--json-schema)")
     parser.add_argument("--bare", action="store_true", help="Minimal mode: pass native --bare (skips hooks, plugins, and settings)")
-    parser.add_argument("--strict-mcp", "--strict-mcp-config", dest="strict_mcp", action="store_true", help="Skip external MCP servers via native --strict-mcp-config (enabled by default)")
-    parser.add_argument("--with-mcp", action="store_true", help="Load global/project MCP servers instead of skipping them via --strict-mcp-config")
+    parser.add_argument("--strict-mcp", "--strict-mcp-config", dest="strict_mcp", action="store_true", help="Opt in to --strict-mcp-config (native Claude Code MCPs load by default)")
+    parser.add_argument("--with-mcp", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--mcp-config", action="append", default=None, help="Load specific MCP config JSON file or string (repeatable, implies --strict-mcp-config)")
-    parser.add_argument("--chrome", dest="chrome", action="store_true", default=None, help="Enable Claude in Chrome integration")
-    parser.add_argument("--no-chrome", dest="chrome", action="store_false", help="Disable Claude in Chrome integration")
+    parser.add_argument("--chrome", dest="chrome", action="store_true", default=None, help="Optional one-shot override: enable Claude in Chrome (native setting inherited by default)")
+    parser.add_argument("--no-chrome", dest="chrome", action="store_false", help="Optional one-shot override: disable Claude in Chrome (native setting inherited by default)")
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress live progress lines emitted to stderr")
     parser.add_argument("--json", dest="json_output", action="store_true", help="Emit structured machine-readable JSON delivery envelope to stdout")
     parser.add_argument("--raw-json", action="store_true", help="Print raw Claude JSON result payload instead of formatted report")

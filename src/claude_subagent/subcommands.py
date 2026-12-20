@@ -8,8 +8,6 @@ import sys
 from . import __version__
 from .cli_parser import DELEGATION_MODES, PERMISSION_MODES
 from .configuration import (
-    CHROME_DEFAULTS,
-    EFFORT_LEVELS,
     NATIVE_CLAUDE_MODEL_ALIASES,
     build_config_payload,
     format_discovery_report,
@@ -52,11 +50,6 @@ def handle_setup(argv: list) -> int:
     parser.add_argument("--usage-policy", default=None, help="Free-form delegation/usage rules or reminders saved for agents")
     parser.add_argument("--scenario", action="append", default=None, help="Optional per-agent/scenario route override as name=provider:model (repeatable)")
     parser.add_argument("--note", default=None, help="Optional human note recorded in config")
-    parser.add_argument("--strict-mcp-default", dest="strict_mcp_default", action="store_true", default=None, help="Default to --strict-mcp-config for fast headless starts (default: true)")
-    parser.add_argument("--with-mcp-default", dest="strict_mcp_default", action="store_false", help="Default to loading global MCP servers on headless runs")
-    parser.add_argument("--match-cc", action="store_true", default=None, help="Preset matching interactive Claude Code (strictMcp=false, chrome=inherit unless overridden)")
-    parser.add_argument("--chrome-default", choices=list(CHROME_DEFAULTS), default=None, help="Default Chrome integration policy (off, inherit, on)")
-    parser.add_argument("--effort", choices=[*EFFORT_LEVELS, "inherit"], default=None, help="Default reasoning effort level (or 'inherit' to clear)")
     parser.add_argument("--replace", action="store_true", help="Replace existing configuration instead of merging partial flags")
 
     args = parser.parse_args(argv)
@@ -67,8 +60,7 @@ def handle_setup(argv: list) -> int:
 
     write_vals = (
         args.backend, args.provider, args.model, args.delegation_mode, args.permission_mode,
-        args.usage_policy, args.scenario, args.note, args.strict_mcp_default,
-        args.match_cc, args.chrome_default, args.effort,
+        args.usage_policy, args.scenario, args.note,
     )
     if all(v is None for v in write_vals):
         if not sys.stdin.isatty():
@@ -101,22 +93,6 @@ def handle_setup(argv: list) -> int:
         if args.provider == "claude"
         else ("crouter" if args.provider else (existing_route.get("backend") or ("crouter" if env_info["crouter"]["installed"] else "native")))
     )
-    if args.match_cc:
-        eff_strict_mcp = args.strict_mcp_default if args.strict_mcp_default is not None else False
-        eff_chrome_default = args.chrome_default if args.chrome_default is not None else "inherit"
-    else:
-        eff_strict_mcp = args.strict_mcp_default if args.strict_mcp_default is not None else existing_pol.get("strictMcp", True)
-        eff_chrome_default = args.chrome_default if args.chrome_default is not None else existing_pol.get("chrome", "off")
-
-    if args.effort == "inherit":
-        eff_effort = None
-    elif args.effort is not None:
-        eff_effort = args.effort
-    elif args.replace:
-        eff_effort = None
-    else:
-        eff_effort = existing_pol.get("effort")
-
     cfg = build_config_payload(
         backend=resolved_backend,
         provider=args.provider if args.provider is not None else existing_route.get("provider"),
@@ -126,9 +102,6 @@ def handle_setup(argv: list) -> int:
         scenario_overrides=scenarios,
         permission_mode=args.permission_mode if args.permission_mode is not None else existing_pol.get("permissionMode", "bypassPermissions"),
         note=args.note if args.note is not None else existing_route.get("note"),
-        strict_mcp=eff_strict_mcp,
-        chrome_default=eff_chrome_default,
-        effort=eff_effort,
     )
     path = cli.save_config(cfg)
     if args.as_json:
@@ -242,9 +215,6 @@ def handle_doctor(argv: list) -> int:
             "policies": {
                 "delegationMode": policies.get("delegationMode") if cfg else None,
                 "permissionMode": policies.get("permissionMode") if cfg else None,
-                "strictMcpDefault": policies.get("strictMcp", True) if cfg else True,
-                "chromeDefault": policies.get("chrome", "off") if cfg else "off",
-                "effort": policies.get("effort") if cfg else None,
                 "usagePolicy": policies.get("usagePolicy") if cfg else None,
                 "scenarioOverrides": policies.get("scenarioOverrides", {}) if cfg else {},
             },
@@ -260,9 +230,6 @@ def handle_doctor(argv: list) -> int:
     if cfg:
         lines.append(
             f"- **Default Route**: {format_route_summary(default_route)} | "
-            f"`strictMcp={policies.get('strictMcp', True)}`, "
-            f"`chrome={policies.get('chrome', 'off')}`, "
-            f"`effort={policies.get('effort') or 'inherit'}`, "
             f"`permissionMode={policies.get('permissionMode', 'bypassPermissions')}`, "
             f"`delegationMode={policies.get('delegationMode', 'proactive')}`"
         )

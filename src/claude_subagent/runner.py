@@ -11,38 +11,6 @@ import uuid
 from .configuration import format_setup_required_message
 
 
-def _resolve_chrome_mode(chrome: bool | None, policies: dict) -> bool | None:
-    if chrome is True:
-        return True
-    if chrome is False:
-        return False
-    pol_chrome = (policies or {}).get("chrome", "off")
-    if pol_chrome is True:
-        return True
-    if pol_chrome is False:
-        return False
-    norm = str(pol_chrome).strip().lower() if pol_chrome is not None else "off"
-    if norm == "on":
-        return True
-    if norm == "inherit":
-        return None
-    return False
-
-
-def _resolve_effort(effort: str | None, policies: dict) -> str | None:
-    val = effort if effort is not None else (policies or {}).get("effort")
-    if val is None:
-        return None
-    norm = str(val).strip().lower()
-    if not norm or norm == "inherit":
-        return None
-    return norm
-
-
-def _resolve_mcp_strictness(with_mcp: bool, strict_mcp: bool, mcp_configs: list | None, policies: dict) -> bool:
-    return False if with_mcp else (True if (strict_mcp or mcp_configs) else bool(policies.get("strictMcp", True)))
-
-
 def _resolve_session_target(
     target_cwd: str,
     resume: str | None,
@@ -120,11 +88,10 @@ def execute_subagent(
     if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(extra_claude_args, "--model"):
         eff_model = cli.resolve_crouter_model(eff_provider, eff_model, crouter_path=resolved_crouter) or eff_model
 
-    policies = (config or {}).get("policies") or {}
     eff_permission_mode = permission_mode or cfg_perm or "bypassPermissions"
-    eff_strict_mcp = _resolve_mcp_strictness(with_mcp, strict_mcp, mcp_configs, policies)
-    eff_chrome = _resolve_chrome_mode(chrome, policies)
-    eff_effort = _resolve_effort(effort, policies)
+    eff_strict_mcp = False if with_mcp else bool(strict_mcp or mcp_configs)
+    eff_chrome = chrome
+    eff_effort = effort
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
 
     target_session_uuid, target_numeric_id, target_title, prior_worktree_path, prior_model, sess_err = _resolve_session_target(

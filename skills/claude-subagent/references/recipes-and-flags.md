@@ -77,14 +77,11 @@ claude-subagent --readonly --json \
   "Audit src/auth/ for missing error handling."
 
 # Opt in to global MCP servers, specific MCP config, or Chrome integration:
-claude-subagent --with-mcp "Use configured MCP tool X..."
+# Optional one-shot MCP / Chrome overrides (native CC config is inherited by default):
+claude-subagent --strict-mcp "Skip global/project MCP servers for this run..."
 claude-subagent --mcp-config ./mcp.json "Run targeted MCP workflow..."
-claude-subagent --chrome "Inspect live browser tab..."
+claude-subagent --chrome "Force Chrome on for this run..."
 claude-subagent --no-chrome "Force Chrome off for this run..."
-
-# Match your interactive Claude Code setup persistently (no --strict-mcp-config, no --no-chrome):
-claude-subagent setup --match-cc
-claude-subagent setup --match-cc --effort high
 
 # Raw passthrough to native `claude` flags after `--`:
 claude-subagent "Quick check" -- --disable-slash-commands
@@ -104,7 +101,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 - `claude-subagent sessions [list|show <id>|stop <id>|delete <id>|clear|prune] [--all] [--status S] [--limit N] [--sort recent|id] [--prune] [-C|--cwd|--workspace <dir>] [--json]`
 - `claude-subagent models [--json]`
 - `claude-subagent doctor [-C|--cwd|--workspace <dir>] [--json]`
-- `claude-subagent setup [--discover] [--json] [--backend ...] [--provider ...] [-m|--model ...] [--delegation-mode ...] [--permission-mode ...] [--usage-policy ...] [--scenario name=provider:model] [--strict-mcp-default|--with-mcp-default] [--chrome-default off|inherit|on] [--effort low|medium|high|xhigh|max|inherit] [--match-cc] [--note ...] [--replace]`
+- `claude-subagent setup [--discover] [--json] [--backend ...] [--provider ...] [-m|--model ...] [--delegation-mode ...] [--permission-mode ...] [--usage-policy ...] [--scenario name=provider:model] [--note ...] [--replace]`
 - `claude-subagent config show | path | reset`
 
 ### Execution Flags
@@ -127,9 +124,9 @@ claude-subagent "Quick check" -- --disable-slash-commands
 | `--add-dir <dir>` | Grant tool access to additional directory (repeatable) |
 | `--append-system-prompt <text>` | Append extra instructions to default system prompt |
 | `--json-schema <json\|file>` | Enforce structured JSON output schema (inline JSON or file path) |
-| `--strict-mcp` / `--with-mcp` | Skip external MCP servers by default (`--strict-mcp`), or load them (`--with-mcp`) |
+| `--strict-mcp` | Opt in to `--strict-mcp-config` for this run (native CC MCP servers load by default) |
 | `--mcp-config <file\|json>` | Load specific MCP config(s) (repeatable, implies `--strict-mcp-config`) |
-| `--chrome` / `--no-chrome` | Override Chrome integration for this run (or follow `setup --chrome-default off\|inherit\|on`) |
+| `--chrome` / `--no-chrome` | Optional one-shot Chrome override (native CC setting inherited by default) |
 | `--bare` | Minimal mode skipping hooks, plugins, and settings |
 | `--permission-mode <mode>` | Permission mode override (default from config or `bypassPermissions`) |
 | `--provider <name>` | One-shot provider override (`claude` for native; other providers via `crouter --once`) |

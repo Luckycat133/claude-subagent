@@ -2,6 +2,14 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.6.0] - 2026-12-20
+
+### Changed
+- **Native interactive Claude Code by default (zero extra setup flags)**:
+  - `claude-subagent` now inherits your native Claude Code environment out of the box—no longer injecting `--strict-mcp-config` or `--no-chrome` by default, so your global/project MCP servers, Chrome setting, `CLAUDE.md`, plugins, LSPs, hooks, auto-memory, effort, and native `Agent` delegation all work identically to interactive `claude` with zero extra flags.
+  - Removed redundant `setup` policy knobs (`--match-cc`, `--chrome-default`, `--effort`, `--strict-mcp-default`, `--with-mcp-default`) and dropped `strictMcp`/`chrome`/`effort` clutter from `config.json` and `doctor` output. Legacy `schemaVersion=1` configs with those keys still load cleanly.
+  - Kept `--strict-mcp`, `--mcp-config`, `--chrome`, `--no-chrome`, `--effort`, and `--bare` strictly as optional one-shot overrides on individual runs (`--with-mcp` remains a hidden backwards-compatible no-op).
+
 ## [0.5.1] - 2026-12-20
 
 ### Fixed

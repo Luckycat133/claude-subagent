@@ -58,7 +58,6 @@ from .process_control import (
     run_subprocess_streaming,  # noqa: F401
 )
 from .runner import (
-    _resolve_mcp_strictness,  # noqa: F401
     _resolve_session_target,  # noqa: F401
     execute_subagent,
 )
@@ -253,7 +252,7 @@ def build_command(
     crouter_path: str | None = None,
     claude_path: str | None = None,
     output_format: str = "stream-json",
-    chrome: bool | None = False,
+    chrome: bool | None = None,
     mcp_configs: list | None = None,
     fork_session: bool = False,
     fallback_model: str | None = None,

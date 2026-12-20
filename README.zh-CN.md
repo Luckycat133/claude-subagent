@@ -18,7 +18,7 @@
 
 ## 核心特性
 
-- **零冗余无头调用（支持原生 CC 完整对齐）**：支持 `claude-subagent "做 X"`、`claude-subagent -C /repo -R "..."`、`claude-subagent -w "..."` 或管道 `stdin` 传参；默认走轻快无头启动（`--strict-mcp-config`、`--no-chrome`、`bypassPermissions`），执行一次 `claude-subagent setup --match-cc [--effort high]` 即可与手开交互式 Claude Code 保持一致（完整继承全局/项目 MCP、Chrome、插件、`CLAUDE.md`、记忆与思考深度）。
+- **开箱即用的原生 Claude Code 体验**：支持 `claude-subagent "做 X"`、`claude-subagent -C /repo -R "..."`、`claude-subagent -w "..."` 或管道 `stdin` 传参；默认直接完整继承你手开交互式 Claude Code 的 MCP、Chrome、插件、`CLAUDE.md`、LSP、记忆与思考深度，无需额外配置参数。
 - **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`fork`、`ps`、`show`、`stop`、`rm` 严格绑定到指定目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区列出全部会话）。
 - **原生风格动词 & 可观测性**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps [--all] [--status S] [--limit N] [--sort recent|id] [--prune]`、`sessions prune [--all]`、`show <id>`、`stop <id>`、`rm <id>`、`models`、`doctor --json` 与 `--json` 结构化信封；执行过程通过 `stream-json` 向 `stderr` 输出实时进度。
 - **默认模型稳固 + 按次自由选模**：保留已持久化的默认路由，同时支持单次 `-m <model>` 覆盖（`sonnet`/`opus`/`haiku`/`fable`/`claude-*` 自动走原生 `claude`，其余模型自动继承已保存的默认供应商）、`--provider <p>` 与 `--fallback-model`。
@@ -134,10 +134,10 @@ claude-subagent rm 1 -C /path/to/repo
 | `claude-subagent sessions <action>` | 会话管理子命令（`list`, `show`, `stop`, `delete`, `clear`, `prune`） | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |
 | `claude-subagent models` | 列出默认路由、原生别名与 `crouter` 供应商 | `--json` |
 | `claude-subagent doctor` | 只读健康检查（配置、二进制、路由与会话摘要） | `-C`, `--json` |
-| `claude-subagent setup` | 探测模型并持久化默认配置 | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--strict-mcp-default`, `--with-mcp-default`, `--chrome-default`, `--effort`, `--match-cc`, `--replace`, `--json` |
+| `claude-subagent setup` | 探测模型并持久化默认配置 | `--discover`, `--backend`, `--provider`, `-m`, `--delegation-mode`, `--permission-mode`, `--usage-policy`, `--scenario`, `--replace`, `--json` |
 | `claude-subagent config <action>` | 查看或重置持久化配置（`show`, `path`, `reset`） | — |
 
-完整参数（`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--with-mcp`, `--mcp-config`, `--chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`）与环境变量见 [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md)。
+完整参数（`--agent`, `--effort`, `--json-schema`, `--fallback-model`, `--strict-mcp`, `--mcp-config`, `--chrome`, `--no-chrome`, `--bare`, `--ephemeral`, `--budget`, `--timeout`, `-- <extra args>`）与环境变量见 [Recipes & Flags](https://github.com/Luckycat133/claude-subagent/blob/main/skills/claude-subagent/references/recipes-and-flags.md)。
 
 ## 项目结构（`Skill + CLI`）
 

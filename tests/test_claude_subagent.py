@@ -517,8 +517,8 @@ class TestClaudeSubagent(unittest.TestCase):
             self.assertEqual(env_data["status"], "success")
             self.assertEqual(env_data["session"]["id"], 1)
             self.assertEqual(env_data["session"]["uuid"], "11111111-1111-1111-1111-111111111111")
-            self.assertEqual(env_data["route"]["strictMcp"], True)
-            self.assertEqual(env_data["route"]["chrome"], False)
+            self.assertEqual(env_data["route"]["strictMcp"], False)
+            self.assertIsNone(env_data["route"]["chrome"])
             self.assertEqual(env_data["metrics"]["turns"], 2)
             self.assertEqual(env_data["report"], "Done cleanly")
             self.assertIn("Tool `Bash`: pytest -q", env_data["lastActivity"])
@@ -565,7 +565,7 @@ class TestClaudeSubagent(unittest.TestCase):
             self.assertEqual(cfg["defaultRoute"]["model"], "default-free")
             self.assertEqual(cfg["policies"]["delegationMode"], "ask-first")
             self.assertEqual(cfg["policies"]["usagePolicy"], "Keep free")
-            self.assertTrue(cfg["policies"]["strictMcp"])
+            self.assertNotIn("strictMcp", cfg["policies"])
 
             rc, out = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, model="alt-model", dry_run=True)
             self.assertEqual(rc, 0)
@@ -573,9 +573,11 @@ class TestClaudeSubagent(unittest.TestCase):
             self.assertEqual(info["provider"], "openrouter")
             self.assertEqual(info["model"], "alt-model")
             self.assertEqual(info["command"][:6], [fake_crouter, "openrouter", "--once", "--model", "alt-model", "--"])
-            self.assertTrue(info["strictMcp"])
-            self.assertIn("--strict-mcp-config", info["command"])
-            self.assertIn("--no-chrome", info["command"])
+            self.assertFalse(info["strictMcp"])
+            self.assertIsNone(info["chrome"])
+            self.assertNotIn("--strict-mcp-config", info["command"])
+            self.assertNotIn("--no-chrome", info["command"])
+            self.assertNotIn("--chrome", info["command"])
 
             rc2, out2 = cli.execute_subagent(
                 prompt="hi", cwd=self.tmp_dir, with_mcp=True, chrome=True, dry_run=True
@@ -901,103 +903,88 @@ class TestClaudeSubagent(unittest.TestCase):
         clr_proc = run_cli_subprocess(["-C", self.tmp_dir, "clear", "--json"], env=env)
         self.assertEqual(json.loads(clr_proc.stdout)["removed"], 1)
 
-    def test_native_claude_parity_setup_doctor_and_overrides(self):
-        # build_command with chrome=None omits both --chrome and --no-chrome
+    def test_native_claude_parity_and_one_shot_overrides(self):
+        # build_command with chrome=None (default) omits both --chrome and --no-chrome
         cmd_inherit = cli.build_command(
-            prompt="hi", backend="native", chrome=None, crouter_path="", claude_path="claude"
+            prompt="hi", backend="native", crouter_path="", claude_path="claude"
         )
         self.assertNotIn("--chrome", cmd_inherit)
         self.assertNotIn("--no-chrome", cmd_inherit)
+        self.assertNotIn("--strict-mcp-config", cmd_inherit)
 
-        # setup --match-cc merges into existing config without wiping route/policies
+        # setup persists route & policies without strictMcp/chrome/effort keys
         self.assertEqual(
-            cli.handle_setup(["--backend", "native", "--provider", "claude", "--model", "sonnet", "--effort", "max"]),
+            cli.handle_setup(["--backend", "native", "--provider", "claude", "--model", "sonnet"]),
             0,
         )
-        self.assertEqual(cli.handle_setup(["--match-cc"]), 0)
         cfg = cli.load_config()
         self.assertEqual(cfg["defaultRoute"]["model"], "sonnet")
-        self.assertFalse(cfg["policies"]["strictMcp"])
-        self.assertEqual(cfg["policies"]["chrome"], "inherit")
-        self.assertEqual(cfg["policies"]["effort"], "max")
+        self.assertNotIn("strictMcp", cfg["policies"])
+        self.assertNotIn("chrome", cfg["policies"])
+        self.assertNotIn("effort", cfg["policies"])
 
         rc_dry, out_dry = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, dry_run=True)
         self.assertEqual(rc_dry, 0)
         dry_data = json.loads(out_dry)
         self.assertFalse(dry_data["strictMcp"])
         self.assertIsNone(dry_data["chrome"])
-        self.assertEqual(dry_data["effort"], "max")
+        self.assertIsNone(dry_data["effort"])
         self.assertNotIn("--strict-mcp-config", dry_data["command"])
         self.assertNotIn("--chrome", dry_data["command"])
         self.assertNotIn("--no-chrome", dry_data["command"])
-        self.assertIn("--effort", dry_data["command"])
-        self.assertIn("max", dry_data["command"])
+        self.assertNotIn("--effort", dry_data["command"])
 
-        # --match-cc combined with explicit --strict-mcp-default or --chrome-default on (explicit wins)
-        self.assertEqual(
-            cli.handle_setup(["--match-cc", "--strict-mcp-default", "--chrome-default", "on"]),
-            0,
+        # one-shot --effort, --chrome, --no-chrome, --strict-mcp overrides
+        rc_ov, out_ov = cli.execute_subagent(
+            prompt="hi", cwd=self.tmp_dir, effort="low", chrome=True, strict_mcp=True, dry_run=True
         )
-        cfg2 = cli.load_config()
-        self.assertTrue(cfg2["policies"]["strictMcp"])
-        self.assertEqual(cfg2["policies"]["chrome"], "on")
-
-        # doctor --json includes chromeDefault and effort
-        doc_proc = run_cli_subprocess(["doctor", "--cwd", self.tmp_dir, "--json"], env=self._clean_cli_env())
-        doc_data = json.loads(doc_proc.stdout)
-        self.assertEqual(doc_data["policies"]["chromeDefault"], "on")
-        self.assertEqual(doc_data["policies"]["effort"], "max")
-
-        # one-shot --effort low overrides persisted high, and setup --effort inherit clears it
-        self.assertEqual(cli.handle_setup(["--effort", "high"]), 0)
-        rc_ov, out_ov = cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, effort="low", dry_run=True)
         self.assertEqual(rc_ov, 0)
         ov_data = json.loads(out_ov)
         self.assertEqual(ov_data["effort"], "low")
+        self.assertTrue(ov_data["chrome"])
+        self.assertTrue(ov_data["strictMcp"])
+        self.assertIn("--effort", ov_data["command"])
+        self.assertIn("low", ov_data["command"])
+        self.assertIn("--chrome", ov_data["command"])
+        self.assertIn("--strict-mcp-config", ov_data["command"])
 
-        self.assertEqual(cli.handle_setup(["--effort", "inherit"]), 0)
-        cfg3 = cli.load_config()
-        self.assertIsNone(cfg3["policies"]["effort"])
-
-        # chrome-default off/inherit/on and one-shot --chrome / --no-chrome overrides
-        self.assertEqual(cli.handle_setup(["--chrome-default", "off"]), 0)
-        d_off = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, dry_run=True)[1])
-        self.assertFalse(d_off["chrome"])
-        self.assertIn("--no-chrome", d_off["command"])
-
-        d_on_ov = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, chrome=True, dry_run=True)[1])
-        self.assertTrue(d_on_ov["chrome"])
-        self.assertIn("--chrome", d_on_ov["command"])
-
-        self.assertEqual(cli.handle_setup(["--chrome-default", "inherit"]), 0)
         d_no_ov = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, chrome=False, dry_run=True)[1])
         self.assertFalse(d_no_ov["chrome"])
         self.assertIn("--no-chrome", d_no_ov["command"])
 
-        # build_config_payload rejects invalid chrome_default and effort
-        with self.assertRaises(ValueError):
-            cli.build_config_payload(backend="native", chrome_default="invalid")
-        with self.assertRaises(ValueError):
-            cli.build_config_payload(backend="native", effort="turbo")
+        # --mcp-config implies --strict-mcp-config
+        d_mcp = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, mcp_configs=["m.json"], dry_run=True)[1])
+        self.assertTrue(d_mcp["strictMcp"])
+        self.assertIn("--strict-mcp-config", d_mcp["command"])
+        self.assertIn("--mcp-config", d_mcp["command"])
 
-        # setup --replace clears previously persisted effort
-        self.assertEqual(cli.handle_setup(["--effort", "high"]), 0)
-        self.assertEqual(cli.load_config()["policies"]["effort"], "high")
-        self.assertEqual(cli.handle_setup(["--replace", "--backend", "native", "--provider", "claude"]), 0)
-        self.assertIsNone(cli.load_config()["policies"]["effort"])
-
-        # legacy schemaVersion=1 config lacking chrome/effort keys stays backwards compatible
+        # legacy schemaVersion=1 config containing old strictMcp/chrome/effort keys loads without crashing
         legacy_cfg = {
             "schemaVersion": 1,
             "configured": True,
             "defaultRoute": {"backend": "native", "provider": "claude", "model": "sonnet"},
-            "policies": {"delegationMode": "proactive", "permissionMode": "bypassPermissions", "strictMcp": True},
+            "policies": {
+                "delegationMode": "proactive",
+                "permissionMode": "bypassPermissions",
+                "strictMcp": True,
+                "chrome": "off",
+                "effort": "max",
+            },
         }
         cli.save_config(legacy_cfg)
         d_leg = json.loads(cli.execute_subagent(prompt="hi", cwd=self.tmp_dir, dry_run=True)[1])
-        self.assertFalse(d_leg["chrome"])
+        self.assertFalse(d_leg["strictMcp"])
+        self.assertIsNone(d_leg["chrome"])
         self.assertIsNone(d_leg["effort"])
-        self.assertIn("--no-chrome", d_leg["command"])
+        self.assertNotIn("--strict-mcp-config", d_leg["command"])
+        self.assertNotIn("--no-chrome", d_leg["command"])
+        self.assertNotIn("--effort", d_leg["command"])
+
+        doc_proc = run_cli_subprocess(["doctor", "--cwd", self.tmp_dir, "--json"], env=self._clean_cli_env())
+        doc_data = json.loads(doc_proc.stdout)
+        self.assertNotIn("strictMcpDefault", doc_data["policies"])
+        self.assertNotIn("chromeDefault", doc_data["policies"])
+        self.assertNotIn("effort", doc_data["policies"])
 
         # extra_claude_args passthrough suppresses duplicate --effort / --chrome / --no-chrome
         cmd_pass = cli.build_command(
