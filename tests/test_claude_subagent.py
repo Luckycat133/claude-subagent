@@ -72,6 +72,12 @@ class TestClaudeSubagent(unittest.TestCase):
         pyproject = os.path.join(REPO_ROOT_STR, "pyproject.toml")
         with open(pyproject, encoding="utf-8") as f:
             self.assertIn(f'version = "{__version__}"', f.read())
+        changelog = os.path.join(REPO_ROOT_STR, "CHANGELOG.md")
+        with open(changelog, encoding="utf-8") as f:
+            self.assertIn(f"## [{__version__}]", f.read())
+        llms_txt = os.path.join(REPO_ROOT_STR, "llms.txt")
+        with open(llms_txt, encoding="utf-8") as f:
+            self.assertIn(f"v{__version__}", f.read())
 
     def test_python39_syntax_and_runtime_default_contracts(self):
         # Verify default runtime invariants: no 300s timeout cap, no report char/line cap
@@ -1157,6 +1163,53 @@ class TestClaudeSubagent(unittest.TestCase):
         bad_payload = json.loads(bad_json.stdout)
         self.assertFalse(bad_payload["ok"])
         self.assertIn("error", bad_payload)
+
+    def test_best_practice_fixes_and_activity_hints(self):
+        # Binary file fallback in _read_input_file / resolve_prompt_input
+        bin_file = os.path.join(self.tmp_dir, "blob.bin")
+        with open(bin_file, "wb") as f:
+            f.write(b"\xff\xfe\x00\x80invalid-utf8")
+        self.assertIsNone(cli._read_input_file(bin_file))
+        self.assertEqual(cli.resolve_prompt_input(bin_file), bin_file)
+
+        from claude_subagent import configuration as cfg_mod
+        from claude_subagent import telemetry as tele_mod
+
+        # _normalize_claude_args / build_config_payload TypeError + reset_config lock/idempotency
+        with self.assertRaises(TypeError):
+            cfg_mod._normalize_claude_args("--no-chrome")
+        with self.assertRaises(TypeError):
+            cli.build_config_payload(backend="native", claude_args=[123])
+        self.assertFalse(cli.reset_config())
+        self.assertFalse(os.path.exists(cli.get_config_path() + ".lock"))
+        cli.save_config(cli.build_config_payload(backend="native", provider="claude"))
+        self.assertTrue(cli.reset_config())
+        self.assertFalse(cli.reset_config())
+
+        # Richer tool_use activity hints (Bash must still show command, not description)
+        _, act_bash, _ = tele_mod._extract_activity_from_assistant_message({
+            "model": "claude-sonnet",
+            "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "pytest -q", "description": "Run tests"}}],
+        })
+        self.assertEqual(act_bash, "Tool `Bash`: pytest -q")
+
+        _, act_agent, _ = tele_mod._extract_activity_from_assistant_message({
+            "model": "claude-sonnet",
+            "content": [{"type": "tool_use", "name": "Agent", "input": {"subagent_type": "Explore", "description": "Scan src"}}],
+        })
+        self.assertEqual(act_agent, "Tool `Agent`: Explore: Scan src")
+
+        _, act_skill, _ = tele_mod._extract_activity_from_assistant_message({
+            "model": "claude-sonnet",
+            "content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "code-review"}}],
+        })
+        self.assertEqual(act_skill, "Tool `Skill`: code-review")
+
+        _, act_web, _ = tele_mod._extract_activity_from_assistant_message({
+            "model": "claude-sonnet",
+            "content": [{"type": "tool_use", "name": "WebFetch", "input": {"url": "https://example.com"}}],
+        })
+        self.assertEqual(act_web, "Tool `WebFetch`: https://example.com")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,11 @@ from .configuration import (
     format_setup_required_message,
 )
 from .process_control import _is_valid_pid
-from .sessions import VALID_SESSION_STATUSES, prune_stale_sessions, validate_session_status
+from .sessions import (
+    VALID_SESSION_STATUSES,
+    prune_stale_sessions,
+    validate_session_status,
+)
 from .telemetry import recover_session_telemetry
 
 

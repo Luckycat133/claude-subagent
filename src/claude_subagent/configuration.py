@@ -78,9 +78,16 @@ def save_config(data: dict) -> str:
 def reset_config() -> bool:
     """Delete persistent config.json if present."""
     cfg_path = get_config_path()
-    if os.path.exists(cfg_path):
-        os.unlink(cfg_path)
-        return True
+    lock_path = cfg_path + ".lock"
+    if not os.path.exists(cfg_path) and not os.path.exists(lock_path):
+        return False
+    with _file_lock(lock_path, exclusive=True):
+        if os.path.exists(cfg_path):
+            try:
+                os.unlink(cfg_path)
+            except FileNotFoundError:
+                return False
+            return True
     return False
 
 
@@ -266,11 +273,11 @@ def _normalize_claude_args(claude_args) -> list:
     if claude_args is None:
         return []
     if not isinstance(claude_args, (list, tuple)):
-        raise ValueError("claude_args must be a list or tuple of strings.")
+        raise TypeError("claude_args must be a list or tuple of strings.")
     normalized = []
     for item in claude_args:
         if not isinstance(item, str):
-            raise ValueError("claude_args entries must be strings.")
+            raise TypeError("claude_args entries must be strings.")
         text = item.strip()
         if text:
             normalized.append(text)

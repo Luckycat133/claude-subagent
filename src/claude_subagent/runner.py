@@ -56,8 +56,7 @@ def _merge_default_claude_args(
         tok = tokens[i]
         if strip_chrome and (
             tok in ("--chrome", "--no-chrome")
-            or tok.startswith("--chrome=")
-            or tok.startswith("--no-chrome=")
+            or tok.startswith(("--chrome=", "--no-chrome="))
         ):
             i += 1
             continue

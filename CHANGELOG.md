@@ -2,6 +2,15 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.6.2] - 2026-12-20
+
+### Fixed
+- **Concurrency-safe `reset_config()` & binary-file prompt resilience**: `reset_config()` now acquires the same exclusive config file lock as `save_config()` and handles concurrent removal cleanly; `_read_input_file()` catches `UnicodeDecodeError` so prompts matching binary filenames fall back safely to literal text.
+- **Richer live stream progress for `Agent` / `Skill` / `WebFetch`**: `StreamStateTracker` now surfaces `subagent_type` / `description`, `skill`, and `url` hints in stderr progress lines.
+
+### Changed
+- **CI lint gate & docs parity**: added a `ruff check` lint job to GitHub Actions CI, cleaned all 5 Ruff lint warnings (including `TypeError` for invalid `claude_args` types), removed the stale hardcoded version badge in `README.md` / `README.zh-CN.md` in favor of the live PyPI badge, synced `llms.txt` to `v0.6.2`, and added the Python 3.14 Trove classifier.
+
 ## [0.6.1] - 2026-12-20
 
 ### Added

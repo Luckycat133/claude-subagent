@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-subagent"
-version = "0.6.1"
+version = "0.6.2"
 description = "Headless Claude Code subagent CLI & universal Agent Skill with persistent setup, numbered sessions, and git worktree isolation."
 readme = "README.md"
 license = "MIT"
@@ -35,6 +35,7 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
 dependencies = []

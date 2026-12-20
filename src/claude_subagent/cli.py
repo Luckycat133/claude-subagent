@@ -74,7 +74,7 @@ from .sessions import (
     list_all_sessions,
     load_registry,  # noqa: F401
     make_title,  # noqa: F401
-    prune_stale_sessions,  # noqa: F401
+    prune_stale_sessions,
     record_session,  # noqa: F401
     register_running_session,  # noqa: F401
     resolve_session,  # noqa: F401
@@ -172,7 +172,7 @@ def _emit_stderr(msg: str, quiet: bool = False):
 
 def _read_input_file(value: str):
     if value and "\n" not in value and len(value) < 512:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
             if os.path.isfile(value):
                 with open(value, encoding="utf-8") as stream:
                     return stream.read()

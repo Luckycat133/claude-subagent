@@ -40,10 +40,16 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                 tname = block.get("name", "tool")
                 tinp = block.get("input") or {}
                 hint = ""
-                for key in ("command", "file_path", "path", "pattern", "query"):
-                    if isinstance(tinp, dict) and tinp.get(key):
-                        hint = str(tinp[key]).splitlines()[0][:120]
-                        break
+                if isinstance(tinp, dict):
+                    subagent_type = str(tinp.get("subagent_type") or "").strip()
+                    if subagent_type:
+                        desc = str(tinp.get("description") or "").strip()
+                        hint = (f"{subagent_type}: {desc}" if desc else subagent_type).splitlines()[0][:120]
+                    else:
+                        for key in ("command", "file_path", "path", "pattern", "query", "skill", "url", "description"):
+                            if tinp.get(key):
+                                hint = str(tinp[key]).splitlines()[0][:120]
+                                break
                 activity = f"Tool `{tname}`" + (f": {hint}" if hint else "")
                 break
             if btype == "text" and block.get("text", "").strip():
