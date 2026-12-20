@@ -54,7 +54,6 @@ from .process_control import (
     _is_pid_alive,
     _pgid_alive,
     _terminate_pid_group,
-    run_subprocess_safely,  # noqa: F401
     run_subprocess_streaming,  # noqa: F401
 )
 from .runner import (

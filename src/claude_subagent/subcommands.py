@@ -14,9 +14,9 @@ from .configuration import (
     format_route_summary,
     format_setup_required_message,
 )
-from .process_control import _is_valid_pid
 from .sessions import (
     VALID_SESSION_STATUSES,
+    count_session_statuses,
     prune_stale_sessions,
     validate_session_status,
 )
@@ -198,15 +198,13 @@ def handle_doctor(argv: list) -> int:
     env_info = cli.discover_environment()
     cfg = env_info.get("config")
     ws_sessions = cli.get_sessions_data(target_cwd) if os.path.isdir(target_cwd) else []
-    stale_running = sum(1 for s in ws_sessions if s.get("stale_pid"))
-    live_running = sum(1 for s in ws_sessions if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid")))
-    interrupted = sum(1 for s in ws_sessions if (s.get("effective_status") or s.get("status")) == "interrupted")
+    counts = count_session_statuses(ws_sessions)
     summary = {
         "registryPath": cli.get_registry_path(target_cwd),
         "total": len(ws_sessions),
-        "running": live_running,
-        "staleRunning": stale_running,
-        "interrupted": interrupted,
+        "running": counts["liveRunning"],
+        "staleRunning": counts["staleRunning"],
+        "interrupted": counts["interrupted"],
     }
 
     policies = (cfg or {}).get("policies") or {}

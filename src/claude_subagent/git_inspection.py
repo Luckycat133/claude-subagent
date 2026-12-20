@@ -7,17 +7,18 @@ import re
 import subprocess
 
 
-def _run_git(target_dir: str, *args: str):
-    return subprocess.run(
-        ["git", *args],
-        check=False,
-        cwd=target_dir,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=5,
-    )
+def _run_git(target_dir: str, *args: str, text: bool = True):
+    kwargs = {
+        "check": False,
+        "cwd": target_dir,
+        "capture_output": True,
+        "timeout": 5,
+    }
+    if text:
+        kwargs["text"] = True
+        kwargs["encoding"] = "utf-8"
+        kwargs["errors"] = "replace"
+    return subprocess.run(["git", *args], **kwargs)
 
 
 def get_git_head(target_dir: str):
@@ -138,13 +139,7 @@ def _decode_porcelain_z_records(raw_bytes: bytes) -> list:
 def snapshot_git_state(target_dir: str):
     """Capture pre-run dirty file signatures {path: (status, mtime_ns, size)} to isolate run deltas."""
     try:
-        proc = subprocess.run(
-            ["git", "status", "--porcelain=v1", "-z"],
-            check=False,
-            cwd=target_dir,
-            capture_output=True,
-            timeout=5,
-        )
+        proc = _run_git(target_dir, "status", "--porcelain=v1", "-z", text=False)
         if proc.returncode != 0:
             return None
         top_proc = _run_git(target_dir, "rev-parse", "--show-toplevel")

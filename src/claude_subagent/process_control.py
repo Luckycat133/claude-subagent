@@ -215,8 +215,3 @@ def run_subprocess_streaming(
             f"{stderr_text}\n[claude-subagent] Timed out after {timeout}s; terminated subprocess group.",
         )
     return proc.returncode, stdout_text, stderr_text
-
-
-def run_subprocess_safely(cmd, cwd, timeout: int | None = None):
-    """Launch cmd in its own process group; strip TMUX so tmux hooks never fire for headless runs."""
-    return run_subprocess_streaming(cmd, cwd, timeout=timeout)

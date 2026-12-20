@@ -48,6 +48,7 @@ __all__ = [
     "_stamp_registry_meta",
     "_utc_iso_now",
     "clear_sessions",
+    "count_session_statuses",
     "delete_session",
     "finalize_session",
     "get_registry_path",
@@ -215,6 +216,21 @@ def _format_sessions_lines(sessions: list, header: str, show_cwd: bool = False) 
     return "\n".join(out)
 
 
+def count_session_statuses(sessions: list) -> dict:
+    """Return live running, stale running, and interrupted counts for enriched sessions."""
+    live_running = sum(
+        1 for s in sessions
+        if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid"))
+    )
+    stale_running = sum(1 for s in sessions if s.get("stale_pid"))
+    interrupted = sum(1 for s in sessions if (s.get("effective_status") or s.get("status")) == "interrupted")
+    return {
+        "liveRunning": live_running,
+        "staleRunning": stale_running,
+        "interrupted": interrupted,
+    }
+
+
 def get_sessions_text(
     cwd: str,
     show_all: bool = False,
@@ -232,11 +248,9 @@ def get_sessions_text(
             if all_sessions:
                 return f"No matching subagent sessions (0/{len(all_sessions)} shown) across any workspace."
             return "No subagent sessions recorded across any workspace."
-        live_running = sum(
-            1 for s in all_sessions
-            if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid"))
-        )
-        stale_running = sum(1 for s in all_sessions if s.get("stale_pid"))
+        counts = count_session_statuses(all_sessions)
+        live_running = counts["liveRunning"]
+        stale_running = counts["staleRunning"]
         header = (
             f"### All Subagent Sessions Across Workspaces "
             f"(showing {len(sessions)}/{len(all_sessions)} "
