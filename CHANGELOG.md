@@ -2,6 +2,11 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.6.3] - 2026-12-20
+
+### Changed
+- **Hardened Agent Skill anti-self-sabotage guardrails (`SKILL.md` & `references/team-topologies.md`)**: explicitly forbids orchestrators from hobbling engineering workers with unrequested `--bare` (strips CC to 3 tools and drops MCPs/plugins/`CLAUDE.md`/memory), `--ephemeral` (breaks `send` continuity and omits usage transcripts), `--strict-mcp`/`--no-chrome`, unrequested `--effort` overrides (must inherit the route default like `medium` unless user consents), artificial `--timeout`/read-line micro-caps, or restrictive `--agent` stubs on open-ended engineering work.
+
 ## [0.6.2] - 2026-12-20
 
 ### Fixed
