@@ -77,10 +77,12 @@ def save_config(data: dict) -> str:
 def reset_config() -> bool:
     """Delete persistent config.json if present."""
     cfg_path = get_config_path()
-    if os.path.exists(cfg_path):
-        os.unlink(cfg_path)
-        return True
-    return False
+    with _file_lock(cfg_path + ".lock", exclusive=True):
+        try:
+            os.unlink(cfg_path)
+            return True
+        except FileNotFoundError:
+            return False
 
 
 def _parse_crouter_list(output: str) -> list:

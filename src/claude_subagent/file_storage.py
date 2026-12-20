@@ -34,16 +34,21 @@ def _file_lock(lock_path: str, exclusive: bool = True):
     if fcntl is None:
         yield
         return
-    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
         with contextlib.suppress(OSError):
-            os.chmod(lock_path, 0o600)
+            os.fchmod(fd, 0o600)
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        fcntl.flock(lock_f.fileno(), mode)
+        fcntl.flock(fd, mode)
         try:
             yield
         finally:
             with contextlib.suppress(OSError):
-                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def _read_json_dict(path: str):
@@ -64,7 +69,7 @@ def _write_json_atomic(path: str, data: dict):
     fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
     stream = None
     try:
-        os.chmod(tmp_path, 0o600)
+        os.fchmod(fd, 0o600)
         stream = os.fdopen(fd, "w", encoding="utf-8")
         fd = -1
         json.dump(data, stream, indent=2, ensure_ascii=False)

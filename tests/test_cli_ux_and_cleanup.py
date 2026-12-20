@@ -586,6 +586,62 @@ class CliUxAndCleanupTests(unittest.TestCase):
         self.assertEqual(recovered.get("model"), "claude-sonnet-4-5")
         self.assertEqual(recovered.get("num_turns"), 1)
 
+    def test_file_storage_locking_and_reset_config_behavior(self):
+        from claude_subagent import configuration, file_storage
+
+        cfg_path = os.path.join(self.tmp_dir, "cfg_reset", "config.json")
+        with temp_environ(CLAUDE_SUBAGENT_CONFIG=cfg_path):
+            self.assertFalse(configuration.reset_config())
+            self.assertTrue(os.path.isfile(cfg_path + ".lock"))
+            saved = configuration.save_config(configuration.build_config_payload(backend="native", provider="claude"))
+            self.assertEqual(saved, cfg_path)
+            self.assertIsNotNone(configuration.load_config())
+            self.assertTrue(configuration.reset_config())
+            self.assertIsNone(configuration.load_config())
+            self.assertFalse(os.path.exists(cfg_path))
+
+        lock_path = os.path.join(self.tmp_dir, "locks", "test.json.lock")
+        with file_storage._file_lock(lock_path, exclusive=True):
+            self.assertTrue(os.path.isfile(lock_path))
+            with file_storage._file_lock(lock_path, exclusive=False):
+                pass
+
+        bad_json = os.path.join(self.tmp_dir, "bad.json")
+        with open(bad_json, "w", encoding="utf-8") as fh:
+            fh.write("{not valid json")
+        self.assertIsNone(file_storage._read_json_dict(bad_json))
+        self.assertIsNone(file_storage._read_json_dict(os.path.join(self.tmp_dir, "missing.json")))
+
+    def test_session_count_consistency_across_registry_and_text(self):
+        ws_a = os.path.join(self.tmp_dir, "cnt_a")
+        ws_b = os.path.join(self.tmp_dir, "cnt_b")
+        os.makedirs(ws_a)
+        os.makedirs(ws_b)
+        sessions.save_registry(ws_a, {
+            "cwd": os.path.realpath(ws_a),
+            "sessions": [
+                {"id": 1, "session_id": "c-live", "title": "Live", "status": "running", "pid": os.getpid(), "model": "m", "turns": 1},
+                {"id": 2, "session_id": "c-stale", "title": "Stale", "status": "running", "pid": 999999, "model": "m", "turns": 1},
+                {"id": 3, "session_id": "c-done", "title": "Done", "status": "completed", "model": "m", "turns": 1},
+            ],
+        })
+        sessions.save_registry(ws_b, {
+            "cwd": os.path.realpath(ws_b),
+            "sessions": [
+                {"id": 1, "session_id": "c-intr", "title": "Intr", "status": "interrupted", "model": "m", "turns": 1},
+            ],
+        })
+        with patch.object(sessions, "_is_pid_alive", side_effect=lambda p: p == os.getpid()), \
+                patch.object(sessions, "_pgid_alive", side_effect=lambda p: p == os.getpid()):
+            all_rows = sessions.list_all_sessions()
+            counts = sessions.count_session_statuses(all_rows)
+            self.assertEqual(counts, {"liveRunning": 1, "staleRunning": 1, "interrupted": 2})
+            text = sessions.get_sessions_text(ws_a, show_all=True)
+            self.assertIn("showing 4/4 | live running: 1 | stale running: 1", text)
+            ws_rows = sessions.get_sessions_data(ws_a)
+            ws_counts = sessions.count_session_statuses(ws_rows)
+            self.assertEqual(ws_counts, {"liveRunning": 1, "staleRunning": 1, "interrupted": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

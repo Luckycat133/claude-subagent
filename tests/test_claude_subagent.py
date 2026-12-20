@@ -179,10 +179,10 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertNotIn("Line 399", capped)
 
     def test_default_timeout_is_unlimited(self):
-        rc, out, _ = cli.run_subprocess_safely(["sh", "-c", 'printf "ok"'], cwd=self.tmp_dir, timeout=None)
+        rc, out, _ = cli.run_subprocess_streaming(["sh", "-c", 'printf "ok"'], cwd=self.tmp_dir, timeout=None)
         self.assertEqual(rc, 0)
         self.assertEqual(out, "ok")
-        rc2, out2, _ = cli.run_subprocess_safely(["sh", "-c", 'printf "ok0"'], cwd=self.tmp_dir, timeout=0)
+        rc2, out2, _ = cli.run_subprocess_streaming(["sh", "-c", 'printf "ok0"'], cwd=self.tmp_dir, timeout=0)
         self.assertEqual(rc2, 0)
         self.assertEqual(out2, "ok0")
 
@@ -416,13 +416,13 @@ class TestClaudeSubagent(unittest.TestCase):
 
     def test_tmux_stripping_and_timeout_kills_process_group(self):
         with temp_environ(TMUX="/tmp/fake,1,0"):
-            rc, out, _ = cli.run_subprocess_safely(
+            rc, out, _ = cli.run_subprocess_streaming(
                 ["sh", "-c", 'printf "TMUX=%s" "${TMUX:-}"'], cwd=self.tmp_dir, timeout=5
             )
             self.assertEqual((rc, out), (0, "TMUX="))
 
         marker = os.path.join(self.tmp_dir, "child.pid")
-        rc, _, err = cli.run_subprocess_safely(
+        rc, _, err = cli.run_subprocess_streaming(
             ["sh", "-c", f"sleep 30 & echo $! > {marker}; wait"],
             cwd=self.tmp_dir,
             timeout=1,
