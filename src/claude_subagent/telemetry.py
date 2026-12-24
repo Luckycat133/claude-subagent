@@ -40,10 +40,16 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                 tname = block.get("name", "tool")
                 tinp = block.get("input") or {}
                 hint = ""
-                for key in ("command", "file_path", "path", "pattern", "query"):
-                    if isinstance(tinp, dict) and tinp.get(key):
-                        hint = str(tinp[key]).splitlines()[0][:120]
-                        break
+                if isinstance(tinp, dict):
+                    subagent_type = str(tinp.get("subagent_type") or "").strip()
+                    if subagent_type:
+                        desc = str(tinp.get("description") or "").strip()
+                        hint = (f"{subagent_type}: {desc}" if desc else subagent_type).splitlines()[0][:120]
+                    else:
+                        for key in ("command", "file_path", "path", "pattern", "query", "skill", "url", "description"):
+                            if tinp.get(key):
+                                hint = str(tinp[key]).splitlines()[0][:120]
+                                break
                 activity = f"Tool `{tname}`" + (f": {hint}" if hint else "")
                 break
             if btype == "text" and block.get("text", "").strip():
@@ -161,7 +167,7 @@ def recover_session_telemetry(
     try:
         with open(transcript_path, encoding="utf-8", errors="replace") as stream:
             for raw_line in stream:
-                if "\"assistant\"" not in raw_line and "\"cost-state\"" not in raw_line:
+                if '"assistant"' not in raw_line and '"cost-state"' not in raw_line:
                     continue
                 entry = parse_stream_event(raw_line)
                 if not entry:
@@ -361,9 +367,19 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
         return json.dumps(envelope, indent=2, ensure_ascii=False)
 
     status_label = "SUCCESS" if success else "FAILED"
-    session_label = f"#{numeric_id} (\"{display_title}\")" if numeric_id else (f"\"{display_title}\"" if display_title else "")
+    session_label = (
+        f'#{numeric_id} ("{display_title}")'
+        if numeric_id
+        else (f'"{display_title}"' if display_title else "")
+    )
     session_str = f" Session {session_label} |" if session_label else ""
-    metrics_str = format_metrics(payload, elapsed_sec, actual_model=resolved_model, provider=eff_provider, recovered_turns=effective_turns)
+    metrics_str = format_metrics(
+        payload,
+        elapsed_sec,
+        actual_model=resolved_model,
+        provider=eff_provider,
+        recovered_turns=effective_turns,
+    )
     metrics_suffix = f" | {metrics_str}" if metrics_str else ""
     lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{display_model}`{metrics_suffix}"]
 
@@ -384,7 +400,9 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
             lines.append(f"**Last Activity Before Interruption:** {last_activity}")
         if numeric_id:
             cwd_hint = f"-C {shlex.quote(target_cwd)} " if target_cwd != os.path.realpath(os.getcwd()) else ""
-            lines.append(f"**Resume:** `claude-subagent send {numeric_id} {cwd_hint}\"Continue from where you stopped.\"`")
+            lines.append(
+                f'**Resume:** `claude-subagent send {numeric_id} {cwd_hint}"Continue from where you stopped."`'
+            )
         lines.append("**Error (Actionable Details):**")
         lines.append(truncate_error(error_blob))
     else:
