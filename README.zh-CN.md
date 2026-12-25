@@ -108,8 +108,21 @@ claude-subagent -m sonnet "用 sonnet 精审本次并发修复"
 # 在独立 Git Worktree 中运行代码修改任务：
 claude-subagent -w "重构 src/auth/ 401 错误返回并跑 pytest tests/test_auth_errors.py -q"
 
+# Claude 原生带队模式（单会话自动调度内部子代理，stderr 实时透传 [subagent] 进度）：
+claude-subagent -C /path/to/repo \
+  --agents '{"scout":{"description":"代码测绘","prompt":"只读排查入口"},"reviewer":{"description":"独立审 diff","prompt":"检查边界回归"}}' \
+  "先让 scout 测绘鉴权入口，再修复过期 token 处理并补测试，最后让 reviewer 独立审查 diff。"
+
+# 多会话受控团队模式（并行 --bg 隔离 worktree、共享留言板、合并前契约审计）：
+claude-subagent team init auth-fix -C /path/to/repo --goal "修复 401 与文档同步" --protect pyproject.toml
+claude-subagent team spawn auth-fix backend "修复 401 处理并跑 pytest tests/test_auth.py" -C /path/to/repo -w wt-auth --owns src/auth/,tests/test_auth.py --bg
+claude-subagent team spawn auth-fix reviewer "只读审计鉴权错误路径" -C /path/to/repo --readonly --bg
+claude-subagent team wait auth-fix -C /path/to/repo
+claude-subagent team check auth-fix -C /path/to/repo   # 检查 --protect、--owns 与跨成员文件重叠
+claude-subagent team close auth-fix -C /path/to/repo
+
 # 会话查看、僵死 PID 清理、续接、分叉、中止与删除：
-claude-subagent ps -C /path/to/repo --status running --limit 10 --sort recent
+claude-subagent ps -C /path/to/repo --native --status running --limit 10 --sort recent
 claude-subagent ps -C /path/to/repo --prune
 claude-subagent sessions prune --all
 claude-subagent show 1 -C /path/to/repo
@@ -127,10 +140,11 @@ claude-subagent rm 1 -C /path/to/repo
 
 | 命令 | 用途 | 常用参数 |
 |---|---|---|
-| `claude-subagent [run] "<prompt>"` | 在目标工作区启动子代理 | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent [run] "<prompt>"` | 在目标工作区启动子代理或原生 Claude Lead | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent team <subcmd>` | 多会话团队控制面（`init`/`spawn`/`send`/`status`/`board`/`post`/`wait`/`check`/`stop`/`close`/`list`） | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--since`, `--any`, `--force`, `--json` |
 | `claude-subagent send <id> "<msg>"` | 续接编号会话 `#id`（别名 `reply`, `followup`, `resume`） | `-C`, `-m`, `--provider`, `--json`, `-q` |
 | `claude-subagent fork <id> "<msg>"` | 从会话 `#id` 分叉出新编号会话 | `-C`, `-w`, `-m`, `--json`, `-q` |
-| `claude-subagent ps` | 列出工作区会话（别名 `list`） | `-C`, `--all`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |
+| `claude-subagent ps` | 列出工作区会话（别名 `list`） | `-C`, `--all`, `--native`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |
 | `claude-subagent show \| stop \| rm <id>` | 查看详情、终止进程组或删除记录（`close` 为 `rm` 别名） | `-C`, `--json` |
 | `claude-subagent clear` | 清空指定工作区的全部会话记录 | `-C`, `--json` |
 | `claude-subagent sessions <action>` | 会话管理子命令（`list`, `show`, `stop`, `delete`, `clear`, `prune`） | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |

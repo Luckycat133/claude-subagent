@@ -129,8 +129,21 @@ claude-subagent -m sonnet "Review this critical concurrency fix."
 # Scoped coding worker in an isolated git worktree:
 claude-subagent -w "Refactor auth 401 errors in src/auth/ and run pytest tests/test_auth_errors.py -q."
 
+# Native Claude Lead (one session manages typed internal subagents with live [subagent] progress):
+claude-subagent -C /path/to/repo \
+  --agents '{"scout":{"description":"Maps code","prompt":"Read-only scout"},"reviewer":{"description":"Audits diffs","prompt":"Independent reviewer"}}' \
+  "Map auth entrypoints with scout, fix expired-token handling with tests, and have reviewer audit the diff."
+
+# Controlled multi-session team (parallel --bg worktrees, ownership contract audit & shared board):
+claude-subagent team init auth-fix -C /path/to/repo --goal "Fix 401 & docs" --protect pyproject.toml
+claude-subagent team spawn auth-fix backend "Fix 401 handler and run pytest tests/test_auth.py" -C /path/to/repo -w wt-auth --owns src/auth/,tests/test_auth.py --bg
+claude-subagent team spawn auth-fix reviewer "Audit auth error paths" -C /path/to/repo --readonly --bg
+claude-subagent team wait auth-fix -C /path/to/repo
+claude-subagent team check auth-fix -C /path/to/repo   # checks --protect, --owns & cross-member overlaps
+claude-subagent team close auth-fix -C /path/to/repo
+
 # Inspect sessions, prune stale PIDs, follow up, fork, stop, or remove:
-claude-subagent ps -C /path/to/repo --status running --limit 10 --sort recent
+claude-subagent ps -C /path/to/repo --native --status running --limit 10 --sort recent
 claude-subagent ps -C /path/to/repo --prune
 claude-subagent sessions prune --all
 claude-subagent show 1 -C /path/to/repo
@@ -148,10 +161,11 @@ claude-subagent rm 1 -C /path/to/repo
 
 | Command | Purpose | Key Flags |
 |---|---|---|
-| `claude-subagent [run] "<prompt>"` | Spawn worker in target workspace | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent [run] "<prompt>"` | Spawn worker or native Claude Lead in target workspace | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent team <subcmd>` | Multi-session team control plane (`init`, `spawn`, `send`, `status`, `board`, `post`, `wait`, `check`, `stop`, `close`, `list`) | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--since`, `--any`, `--force`, `--json` |
 | `claude-subagent send <id> "<msg>"` | Resume numbered session `#id` (`reply`, `followup`, `resume`) | `-C`, `-m`, `--provider`, `--json`, `-q` |
 | `claude-subagent fork <id> "<msg>"` | Branch session `#id` into a new numbered session | `-C`, `-w`, `-m`, `--json`, `-q` |
-| `claude-subagent ps` | List workspace sessions (`list` alias) | `-C`, `--all`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |
+| `claude-subagent ps` | List workspace sessions (`list` alias) | `-C`, `--all`, `--native`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |
 | `claude-subagent show \| stop \| rm <id>` | Inspect, terminate process group, or remove (`close` alias) | `-C`, `--json` |
 | `claude-subagent clear` | Clear all session records for a workspace | `-C`, `--json` |
 | `claude-subagent sessions <action>` | Manage sessions (`list`, `show`, `stop`, `delete`, `clear`, `prune`) | `-C`, `--all`, `--status`, `--limit`, `--sort`, `--prune`, `--json` |
@@ -169,6 +183,7 @@ For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-mod
 | `src/claude_subagent/` | Python CLI, parser, subcommands, session registry, Git worktree inspection, and telemetry (stdlib only) |
 | `src/claude_subagent/configuration.py` | Route configuration and executable discovery |
 | `src/claude_subagent/sessions.py` | Workspace session registry, lifecycle transitions, and display |
+| `src/claude_subagent/teams.py`, `team_store.py`, `team_audit.py`, `team_worker.py` | Zero-dependency multi-session Team Control Plane (state/board storage, contract audit, worker lifecycle & CLI) |
 | `src/claude_subagent/file_storage.py`, `process_control.py` | Shared atomic persistence, file locks, and process-group shutdown |
 | `bin/claude-subagent` | Executable entrypoint |
 | `skills/claude-subagent/SKILL.md` | Universal Agent Skill (team/swarm planning, strong-vs-weak prompting, consent-first model tiering) |
