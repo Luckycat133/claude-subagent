@@ -556,7 +556,7 @@ def handle_sessions(argv: list) -> int:
                     for item in native_info["agents"]:
                         ident = item.get("id") or (f"pid:{item.get('pid')}" if item.get("pid") else "-")
                         kind = item.get("kind") or "session"
-                        state = item.get("state") or item.get("status") or "unknown"
+                        state = item.get("state") or item.get("status") or ("active" if kind == "interactive" else "unknown")
                         name = item.get("name") or item.get("sessionId") or ""
                         item_cwd = item.get("cwd") or ""
                         print(f"  - [{ident}] ({kind}, {state}) {name}" + (f" | {item_cwd}" if item_cwd else ""))

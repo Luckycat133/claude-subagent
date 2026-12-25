@@ -12,8 +12,8 @@ All notable changes to `claude-subagent` are documented in this file.
   - Added read-only `claudeStartup` diagnostics in `doctor` reporting active `SessionStart` hooks and enabled plugins loaded on `-p` runs.
 - **Controlled Multi-Session Team Control Plane (`claude-subagent team ...`)**:
   - Pure Python 3.9+ stdlib, zero-daemon team coordination stored atomically per workspace (`team.json` + sequence-locked `board.jsonl`): `team init`, `spawn` (blocking or `--bg` parallel background), `send`, `status` (live PID reconciliation), `board`, `post` (with `@mentions`), `wait` (member finish / `--any` / `--since` board wakeup / `--timeout`), `check` (Integration Contract Audit for `--protect` shared paths, per-member `--owns` boundaries, and cross-member overlaps), `stop`, `close` (dirty worktree safety guard + `--force`), and `list`.
-- **Upgraded peer-level Team Collaboration Skill (`SKILL.md` & `references/team-topologies.md`)**:
-  - Teaches host agents an adaptive 4-level decision model (Direct -> Single Subagent -> Native Claude Lead -> Controlled Multi-Session Team) and practical integration-contract collaboration without micromanaging capable models.
+- **Upgraded peer-level Team Collaboration & Prompt Craft Skill (`SKILL.md` & `references/team-topologies.md`)**:
+  - Teaches host agents an adaptive 4-level decision model (Direct -> Single Subagent -> Native Claude Lead -> Controlled Multi-Session Team), practical integration-contract collaboration, and concise briefing / inter-agent messaging discipline (self-contained by reference, model-calibrated density, unanchored reviews, delta-only peer messages, session hygiene, and artifact verification) without micromanaging capable models.
 
 ## [0.6.4] - 2026-12-20
 

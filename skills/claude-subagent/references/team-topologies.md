@@ -78,14 +78,26 @@ If a member needs follow-up edits, resume its exact session & worktree with `cla
 
 ---
 
-## 4. Calibrating Briefs to Model Capability
+## 4. Writing Effective Briefs & Inter-Agent Messages
 
-Match prompt density to the worker model rather than using one rigid template for everything:
+Most subagent failures come from bad handoffs, not bad models. Keep prompts and peer messages clear, grounded, and free of ceremony:
 
-- **Strong / frontier / reasoning models** *(e.g. Opus, Sonnet, flagship reasoning)*:
-  - Keep briefs concise and goal/constraint-driven: state the outcome, owned scope, non-obvious invariants, exact verification command, and return format—then stay out of the way. Pasting entire files they can read directly or micromanaging line-by-line edits wastes tokens and degrades reasoning.
-- **Weak / small / fast / local models** *(e.g. Haiku, 7B–35B Ollama, cheap/free tiers)*:
-  - Shrink each call to one atomic change or extraction. Name exact target files and symbols, give ordered steps, specify an explicit output shape (`--json-schema` when strict JSON matters), and include a stop condition ("if tests fail twice or scope is ambiguous, stop and report raw output").
+### Initial Briefs (Spawn / Delegation)
+- **Self-contained by reference, not by copy-paste.** A fresh worker cannot see your parent conversation, so avoid implicit references (*"fix what we just discussed"*, *"handle the second case"*). State the concrete goal, relevant file paths/symbols, raw failing output or reproducer, and exact verification command—without dumping entire files the worker can read directly or padding prompts with persona fluff (*"you are a 10x architect"*).
+- **Explicit write boundaries & stop conditions.** State what paths belong to the worker (`--owns`), what shared files are off-limits (`--protect`), and when to stop and report back instead of improvising (e.g., if a protected file needs changing, requirements conflict, or the same verification error repeats twice). This prevents workers from editing lockfiles, weakening tests to make CI pass, or looping blindly.
+- **Unanchored reviews & investigations.** When delegating a review or root-cause hunt, pass the requirement, raw diff/symptom, and specific risk questions—not the author's diagnosis or *"I fixed X, please confirm"*. Leading conclusions bias reviewers toward agreement.
+- **Calibrate density to model capability:**
+  - *Strong / frontier / reasoning models* (Opus, Sonnet, flagship reasoning): Give goal, non-obvious invariants, write scope, verification command, and return shape—then get out of the way. Over-prescribing line-by-line edits wastes tokens and narrows reasoning.
+  - *Weak / small / fast / local models* (Haiku, 7B–35B Ollama, cheap/free tiers): Shrink each call to one atomic change or extraction. Name exact target files and symbols, provide ordered steps, enforce strict output shape with `--json-schema` when needed, and set a clear stop condition.
+
+### Follow-Ups & Peer Messaging (`send`, `team send`, `team post`, `SendMessage`)
+- **Send state deltas, not conversation theater.** Skip pleasantries (*"On it!"*, *"Looks good!"*) and long essay recaps on shared boards. Good peer messages are compact and actionable: `@recipient`, concrete `file:line`, changed interface or assumption, exact verification command + exit status, or one explicit blocker/question.
+- **Quote raw evidence on follow-ups.** When resuming a worker (`send` / `team send`), include the exact failing output and `file:line` plus the specific delta needed—never vague *"it still fails, try again"* and never re-paste the whole initial brief.
+- **Choose `send` vs. `fork` vs. fresh session deliberately:**
+  - `send` / `team send`: Surgical follow-ups on the same slice where existing context and worktree state help.
+  - `fork`: Exploring an alternative design from a clean checkpoint without losing the original thread.
+  - **Fresh session**: Unrelated tasks, independent reviews, or whenever a resumed session starts drifting, repeating mistakes, or degrading on tool calls.
+- **Verify real artifacts over fluent summaries.** Ask for exact commands, exit codes, and `file:line` references in replies, and verify disk/git state (`git status --short`, `git diff --stat`, `team check`) and key checks yourself before integrating.
 
 ---
 

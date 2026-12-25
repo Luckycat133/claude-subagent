@@ -254,6 +254,22 @@ def _match_path_rule(rel_path: str, pattern: str) -> bool:
     return norm_path == norm_pat or norm_path.startswith(norm_pat + "/")
 
 
+def _expand_git_change_paths(raw_path: str) -> list[str]:
+    """Expand git path strings (including staged renames `old -> new`) into clean paths."""
+    text = str(raw_path or "").strip()
+    if not text:
+        return []
+    parts = text.split(" -> ", 1) if " -> " in text else [text]
+    out: list[str] = []
+    for part in parts:
+        cleaned = part.strip()
+        if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+            cleaned = cleaned[1:-1]
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
 def _extract_outcome_fields(raw_json_str: str) -> dict:
     try:
         env = json.loads(raw_json_str)
@@ -265,7 +281,12 @@ def _extract_outcome_fields(raw_json_str: str) -> dict:
     route = env.get("route") if isinstance(env.get("route"), dict) else {}
     git_info = env.get("git") if isinstance(env.get("git"), dict) else {}
     raw_files = git_info.get("files") if isinstance(git_info.get("files"), list) else []
-    changed_files = [str(item.get("path")) for item in raw_files if isinstance(item, dict) and item.get("path")]
+    changed_files: list[str] = []
+    for item in raw_files:
+        if isinstance(item, dict) and item.get("path"):
+            for expanded in _expand_git_change_paths(str(item["path"])):
+                if expanded not in changed_files:
+                    changed_files.append(expanded)
     return {
         "ok": bool(env.get("ok")),
         "status": env.get("status"),
@@ -276,7 +297,7 @@ def _extract_outcome_fields(raw_json_str: str) -> dict:
         "model": route.get("model"),
         "provider": route.get("provider"),
         "changedFiles": changed_files,
-        "result": env.get("result") or "",
+        "result": env.get("report") or env.get("result") or "",
         "error": env.get("error") or "",
     }
 
@@ -315,9 +336,11 @@ def _persist_member_completion(
         if fields.get("provider"):
             cur["provider"] = fields["provider"]
         if fields.get("changedFiles") is not None:
-            prior = [str(p) for p in (cur.get("changedFiles") or []) if p]
-            merged = sorted(set(prior) | {str(p) for p in fields["changedFiles"] if p})
-            cur["changedFiles"] = merged
+            prior = [p for raw in (cur.get("changedFiles") or []) for p in _expand_git_change_paths(str(raw))]
+            current = [p for raw in fields["changedFiles"] for p in _expand_git_change_paths(str(raw))]
+            cur["changedFiles"] = sorted(set(prior) | set(current))
+        report_text = str(fields.get("result") or "").strip()
+        cur["lastReport"] = report_text[:8000] if report_text else None
         if error_note:
             cur["note"] = error_note
         elif fields.get("error"):
@@ -589,17 +612,18 @@ def _cmd_spawn(argv: list) -> int:
             "role": args.role or ("readonly" if args.readonly else "worker"),
             "owns": owns,
             "worktree": eff_worktree if isinstance(eff_worktree, str) else (bool(eff_worktree) if eff_worktree else False),
-            "worktreePath": existing.get("worktreePath") if existing else None,
-            "worktreeBranch": existing.get("worktreeBranch") if existing else None,
+            "worktreePath": None,
+            "worktreeBranch": None,
             "readonly": bool(args.readonly),
             "model": args.model,
             "provider": args.provider,
             "status": "running",
             "runToken": run_token,
             "workerPid": os.getpid() if not args.background else None,
-            "sessionId": existing.get("sessionId") if existing else None,
-            "sessionUuid": existing.get("sessionUuid") if existing else None,
+            "sessionId": None,
+            "sessionUuid": None,
             "changedFiles": [],
+            "lastReport": None,
             "exitCode": None,
             "logPath": None,
             "note": None,
@@ -699,9 +723,17 @@ def _cmd_send(argv: list) -> int:
     }
 
     run_token = uuid.uuid4().hex
+    conflict_err = None
 
     def _mark_running(data: dict):
-        m = data["members"][member_slug]
+        nonlocal conflict_err
+        m = (data.get("members") or {}).get(member_slug)
+        if not m:
+            conflict_err = f"Error: Member '{member_slug}' not found in team '{team_slug}'."
+            return None
+        if m.get("status") == "running" and _is_member_pid_live(m):
+            conflict_err = f"Error: Member '{member_slug}' is currently running (pid={m.get('workerPid')})."
+            return None
         m["status"] = "running"
         m["runToken"] = run_token
         m["workerPid"] = os.getpid() if not args.background else None
@@ -710,6 +742,8 @@ def _cmd_send(argv: list) -> int:
         return dict(m)
 
     _update_team(team_dir, _mark_running)
+    if conflict_err:
+        return cli._print_cli_error(conflict_err, as_json=args.as_json)
 
     if args.background:
         spec = {
@@ -768,6 +802,9 @@ def _cmd_worker(argv: list) -> int:
         rc, out_json = cli.execute_subagent(**exec_kwargs, json_output=True)
         fields = _extract_outcome_fields(out_json)
         _persist_member_completion(team_dir, member_slug, exit_code=rc, fields=fields, run_token=run_token)
+        final_text = fields.get("result") or fields.get("error")
+        if final_text:
+            print(f"\n--- [{member_slug}] final output (exit={rc}) ---\n{final_text}", flush=True)
         return rc
     except (OSError, RuntimeError, ValueError, TypeError) as exc:  # pragma: no cover - defensive crash guard
         _persist_member_completion(team_dir, member_slug, exit_code=1, fields={}, error_note=f"worker error: {exc}", run_token=run_token)
@@ -793,8 +830,6 @@ def _cmd_status(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
-    if team.get("status") != "active":
-        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
     recent_msgs, head_seq = read_board_messages(team_dir, limit=3)
 
     if args.as_json:
@@ -848,8 +883,6 @@ def _cmd_board(argv: list) -> int:
     team_dir, team = _load_team(target_cwd, team_slug)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
-    if team.get("status") != "active":
-        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
     msgs, head_seq = read_board_messages(team_dir, since=args.since, limit=args.limit)
     if args.as_json:
         print(cli._dump_json({"ok": True, "team": team_slug, "boardHead": head_seq, "messages": msgs}))
@@ -988,7 +1021,7 @@ def _git_committed_files_since(worktree_dir: str, base_head: str | None) -> set[
         return set()
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "diff", "--name-only", "-z", f"{base_head}..HEAD"],
+            ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "-z", f"{base_head}..HEAD"],
             cwd=worktree_dir,
             check=False,
             capture_output=True,
@@ -1010,10 +1043,10 @@ def _resolve_member_changed_files(member: dict, base_head: str | None = None) ->
         _, live_files = get_git_changes(wt)
         for _, path in live_files:
             if path:
-                found.add(path)
+                found.update(_expand_git_change_paths(path))
         if found:
             return sorted(found)
-    return sorted({str(p) for p in (member.get("changedFiles") or []) if p})
+    return sorted({p for raw in (member.get("changedFiles") or []) for p in _expand_git_change_paths(str(raw))})
 
 
 def _cmd_check(argv: list) -> int:
@@ -1035,8 +1068,6 @@ def _cmd_check(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
-    if team.get("status") != "active":
-        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
 
     protected = list(team.get("protectedPaths") or [])
     base_head = team.get("baseHead")

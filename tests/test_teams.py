@@ -120,7 +120,7 @@ class TestTeamsControlPlane(unittest.TestCase):
             "session": {"id": 1, "uuid": "uuid-1", "worktreePath": None, "worktreeBranch": None},
             "route": {"model": "sonnet", "provider": "claude"},
             "git": {"files": [{"status": "M", "path": "src/parser.py"}]},
-            "result": "Done refactoring parser.",
+            "report": "Done refactoring parser.",
         })
         captured = {}
 
@@ -149,12 +149,14 @@ class TestTeamsControlPlane(unittest.TestCase):
             self.assertEqual(sp["member"]["status"], "done")
             self.assertEqual(sp["member"]["sessionId"], 1)
             self.assertEqual(sp["member"]["changedFiles"], ["src/parser.py"])
+            self.assertEqual(sp["result"], "Done refactoring parser.")
+            self.assertEqual(sp["member"]["lastReport"], "Done refactoring parser.")
 
-            # Send resumes bound session #1
-            rc_send, out_send, _ = _run_team_cmd(["send", "dev", "backend", "Add edge test", "-C", self.repo, "--json"])
+            # Send resumes bound session #1 and prints clean report in plain-text mode too
+            rc_send, out_send, _ = _run_team_cmd(["send", "dev", "backend", "Add edge test", "-C", self.repo])
             self.assertEqual(rc_send, 0)
             self.assertEqual(captured["resume"], "1")
-            self.assertEqual(json.loads(out_send)["member"]["status"], "done")
+            self.assertEqual(out_send.strip(), "Done refactoring parser.")
 
     def test_spawn_background_and_wait_and_stop(self):
         _run_team_cmd(["init", "bgteam", "-C", self.repo, "--json"])
@@ -317,7 +319,7 @@ class TestTeamsControlPlane(unittest.TestCase):
         self.assertIn("pyproject.toml", rep["members"]["w1"]["changedFiles"])
         self.assertTrue(any(v["path"] == "pyproject.toml" for v in rep["protectedViolations"]))
 
-        # Closed team refuses both send and post
+        # Closed team refuses mutations (send/post) but still allows read-only inspection (status/board/check)
         rc_cl, _, _ = _run_team_cmd(["close", "audit", "-C", self.repo, "--json"])
         self.assertEqual(rc_cl, 0)
         rc_send, out_send, _ = _run_team_cmd(["send", "audit", "w1", "more work", "-C", self.repo, "--json"])
@@ -326,6 +328,88 @@ class TestTeamsControlPlane(unittest.TestCase):
         self.assertIn("closed", json.loads(out_send)["error"])
         self.assertEqual(rc_post, 1)
         self.assertIn("closed", json.loads(out_post)["error"])
+
+        rc_st, out_st, _ = _run_team_cmd(["status", "audit", "-C", self.repo, "--json"])
+        rc_bd, out_bd, _ = _run_team_cmd(["board", "audit", "-C", self.repo, "--json"])
+        rc_chk2, out_chk2, _ = _run_team_cmd(["check", "audit", "-C", self.repo, "--json"])
+        self.assertEqual(rc_st, 0)
+        self.assertEqual(json.loads(out_st)["team"]["status"], "closed")
+        self.assertEqual(rc_bd, 0)
+        self.assertTrue(any("closed" in m["text"] for m in json.loads(out_bd)["messages"]))
+        self.assertEqual(rc_chk2, 1)
+        self.assertTrue(any(v["path"] == "pyproject.toml" for v in json.loads(out_chk2)["protectedViolations"]))
+
+    def test_committed_and_staged_renames_caught_by_check_and_respawn_clears_stale_worktree(self):
+        self._init_git_repo(self.repo)
+        with open(os.path.join(self.repo, "pyproject.toml"), "w", encoding="utf-8") as f:
+            f.write("[project]\nname='demo'\n")
+        subprocess.run(["git", "add", "pyproject.toml"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add pyproject"], cwd=self.repo, check=True)
+
+        _run_team_cmd(["init", "ren", "-C", self.repo, "--protect", "pyproject.toml", "--json"])
+        wt_committed = os.path.join(self.td, "wt-ren-committed")
+        wt_staged = os.path.join(self.td, "wt-ren-staged")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "wt-ren-committed", wt_committed, "HEAD"], cwd=self.repo, check=True)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "wt-ren-staged", wt_staged, "HEAD"], cwd=self.repo, check=True)
+
+        # Committed rename + UTF-8 spaced filename
+        subprocess.run(["git", "mv", "pyproject.toml", "pyproject_moved.toml"], cwd=wt_committed, check=True)
+        with open(os.path.join(wt_committed, "中文 file.txt"), "w", encoding="utf-8") as f:
+            f.write("ok\n")
+        subprocess.run(["git", "add", "."], cwd=wt_committed, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "rename committed"], cwd=wt_committed, check=True)
+
+        # Uncommitted staged rename
+        subprocess.run(["git", "mv", "pyproject.toml", "pyproject_staged.toml"], cwd=wt_staged, check=True)
+
+        tdir = teams.get_team_dir(self.repo, "ren")
+        teams._update_team(tdir, lambda d: d["members"].update({
+            "w1": {"name": "w1", "status": "done", "owns": ["src/"], "worktreePath": wt_committed, "changedFiles": []},
+            "w2": {"name": "w2", "status": "done", "owns": ["src/"], "worktreePath": wt_staged, "changedFiles": []},
+        }))
+
+        rc_chk, out_chk, _ = _run_team_cmd(["check", "ren", "-C", self.repo, "--json"])
+        self.assertEqual(rc_chk, 1)
+        rep = json.loads(out_chk)
+        self.assertIn("pyproject.toml", rep["members"]["w1"]["changedFiles"])
+        self.assertIn("中文 file.txt", rep["members"]["w1"]["changedFiles"])
+        self.assertIn("pyproject.toml", rep["members"]["w2"]["changedFiles"])
+        self.assertIn("pyproject_staged.toml", rep["members"]["w2"]["changedFiles"])
+        viol_members = {v["member"] for v in rep["protectedViolations"] if v["path"] == "pyproject.toml"}
+        self.assertEqual(viol_members, {"w1", "w2"})
+        self.assertTrue(any(o["path"] == "pyproject.toml" and o["members"] == ["w1", "w2"] for o in rep["overlaps"]))
+
+        # Re-spawning w1 without -w clears stale worktreePath & sessionId
+        fake_env = json.dumps({
+            "ok": True,
+            "status": "success",
+            "session": {"id": 99, "uuid": "uuid-99", "worktreePath": None, "worktreeBranch": None},
+            "route": {"model": "sonnet", "provider": "claude"},
+            "git": {"files": []},
+            "report": "Fresh non-worktree run.",
+        })
+        with mock.patch.object(cs, "execute_subagent", return_value=(0, fake_env)):
+            rc_re, out_re, _ = _run_team_cmd(["spawn", "ren", "w1", "Fresh check", "-C", self.repo, "--json"])
+        self.assertEqual(rc_re, 0)
+        m1 = json.loads(out_re)["member"]
+        self.assertIsNone(m1["worktreePath"])
+        self.assertEqual(m1["sessionId"], 99)
+        self.assertEqual(m1["lastReport"], "Fresh non-worktree run.")
+
+        # _cmd_worker writes final output to stdout (for log capture) and persists lastReport
+        spec_path = os.path.join(self.td, "worker_spec.json")
+        with open(spec_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "teamDir": tdir,
+                "member": "w1",
+                "runToken": m1["runToken"],
+                "execKwargs": {"prompt": "hi", "cwd": self.repo},
+            }, f)
+        with mock.patch.object(cs, "execute_subagent", return_value=(0, fake_env)):
+            rc_w, out_w, _ = _run_team_cmd(["_worker", spec_path])
+        self.assertEqual(rc_w, 0)
+        self.assertIn("Fresh non-worktree run.", out_w)
+        self.assertFalse(os.path.exists(spec_path))
 
 
 if __name__ == "__main__":
