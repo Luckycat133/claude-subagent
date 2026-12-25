@@ -78,9 +78,9 @@ def save_config(data: dict) -> str:
 def reset_config() -> bool:
     """Delete persistent config.json if present."""
     cfg_path = get_config_path()
-    lock_path = cfg_path + ".lock"
-    if not os.path.exists(cfg_path) and not os.path.exists(lock_path):
+    if not os.path.exists(cfg_path):
         return False
+    lock_path = cfg_path + ".lock"
     with _file_lock(lock_path, exclusive=True):
         try:
             os.unlink(cfg_path)
