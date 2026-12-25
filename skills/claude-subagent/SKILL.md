@@ -37,7 +37,7 @@ claude-subagent team check auth-fix -C /repo   # verifies ownership, protected f
 - **Partition by integration contract, not vague titles.** Give each writer disjoint files (`--owns` + `-w`) and keep shared surfaces (lockfiles, routers, registries, generated clients) coordinator-owned (`--protect`). Merge worktrees serially—checking `team check` and re-running combined tests after each slice—so any conflict or regression attributes cleanly to one worker.
 - **Brief for a fresh context window.** Workers inherit project `CLAUDE.md` and auto-memory, not your parent chat history. Include the concrete goal, scope/boundaries, exact verification command, and desired return format (pipe multiline briefs via stdin or `-p -`).
 - **Calibrate detail to model capability.** Frontier reasoning models work best with concise outcomes and constraints; small, fast, or local models need narrower atomic scope, exact files/symbols, ordered steps, and deterministic checks (`--json-schema` when strict shape matters).
-- **Keep reviews unanchored.** Give a fresh `--readonly` / `--role review` worker the requirement and diff—not the author's self-assessment.
+- **Keep reviews unanchored.** Give a fresh `--readonly` / `--role review` worker the requirement and diff (pipe or embed the diff when using `--readonly`, which allows `Read,Grep,Glob` without `Bash`)—not the author's self-assessment.
 - Read [team collaboration & orchestration guide](references/team-topologies.md) for trade-offs between Native Lead vs. Multi-Session Team vs. Claude Code's interactive background agents (`ps --native`), adaptive prompt shapes, and model-tiering guidance.
 
 ## Runtime defaults, consent & verification

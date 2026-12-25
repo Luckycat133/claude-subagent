@@ -292,6 +292,41 @@ class TestTeamsControlPlane(unittest.TestCase):
             self.assertEqual(m["status"], "done")
             self.assertIsNone(m["workerPid"])
 
+    def test_committed_worktree_protected_edit_caught_and_closed_team_blocks_mutations(self):
+        self._init_git_repo(self.repo)
+        _run_team_cmd(["init", "audit", "-C", self.repo, "--protect", "pyproject.toml", "--json"])
+        wt = os.path.join(self.td, "wt-commit")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-wt-commit", wt, "HEAD"], cwd=self.repo, check=True)
+        with open(os.path.join(wt, "pyproject.toml"), "w", encoding="utf-8") as f:
+            f.write("[project]\nname='x'\n")
+        subprocess.run(["git", "add", "pyproject.toml"], cwd=wt, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "edit protected"], cwd=wt, check=True)
+        os.makedirs(os.path.join(wt, "src"), exist_ok=True)
+        with open(os.path.join(wt, "src", "ok.py"), "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        subprocess.run(["git", "add", "src/ok.py"], cwd=wt, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "edit owned"], cwd=wt, check=True)
+
+        tdir = teams.get_team_dir(self.repo, "audit")
+        teams._update_team(tdir, lambda d: d["members"].update({
+            "w1": {"name": "w1", "status": "done", "sessionId": 1, "owns": ["src/"], "worktreePath": wt, "changedFiles": ["src/ok.py"]}
+        }))
+        rc_chk, out_chk, _ = _run_team_cmd(["check", "audit", "-C", self.repo, "--json"])
+        self.assertEqual(rc_chk, 1)
+        rep = json.loads(out_chk)
+        self.assertIn("pyproject.toml", rep["members"]["w1"]["changedFiles"])
+        self.assertTrue(any(v["path"] == "pyproject.toml" for v in rep["protectedViolations"]))
+
+        # Closed team refuses both send and post
+        rc_cl, _, _ = _run_team_cmd(["close", "audit", "-C", self.repo, "--json"])
+        self.assertEqual(rc_cl, 0)
+        rc_send, out_send, _ = _run_team_cmd(["send", "audit", "w1", "more work", "-C", self.repo, "--json"])
+        rc_post, out_post, _ = _run_team_cmd(["post", "audit", "late note", "-C", self.repo, "--json"])
+        self.assertEqual(rc_send, 1)
+        self.assertIn("closed", json.loads(out_send)["error"])
+        self.assertEqual(rc_post, 1)
+        self.assertIn("closed", json.loads(out_post)["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -315,7 +315,9 @@ def _persist_member_completion(
         if fields.get("provider"):
             cur["provider"] = fields["provider"]
         if fields.get("changedFiles") is not None:
-            cur["changedFiles"] = fields["changedFiles"]
+            prior = [str(p) for p in (cur.get("changedFiles") or []) if p]
+            merged = sorted(set(prior) | {str(p) for p in fields["changedFiles"] if p})
+            cur["changedFiles"] = merged
         if error_note:
             cur["note"] = error_note
         elif fields.get("error"):
@@ -671,6 +673,8 @@ def _cmd_send(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
     member = (team.get("members") or {}).get(member_slug)
     if not member:
         return cli._print_cli_error(f"Error: Member '{member_slug}' not found in team '{team_slug}'.", as_json=args.as_json)
@@ -789,6 +793,8 @@ def _cmd_status(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
     recent_msgs, head_seq = read_board_messages(team_dir, limit=3)
 
     if args.as_json:
@@ -842,6 +848,8 @@ def _cmd_board(argv: list) -> int:
     team_dir, team = _load_team(target_cwd, team_slug)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
     msgs, head_seq = read_board_messages(team_dir, since=args.since, limit=args.limit)
     if args.as_json:
         print(cli._dump_json({"ok": True, "team": team_slug, "boardHead": head_seq, "messages": msgs}))
@@ -874,6 +882,8 @@ def _cmd_post(argv: list) -> int:
     team_dir, team = _load_team(target_cwd, team_slug)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
     text = " ".join(args.message_parts).strip()
     if not text and sys.stdin is not None and not sys.stdin.isatty():
         text = sys.stdin.read().strip()
@@ -912,6 +922,8 @@ def _cmd_wait(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
 
     targets = _parse_csv_list(args.member)
     members_map = team.get("members") or {}
@@ -971,12 +983,36 @@ def _cmd_wait(argv: list) -> int:
     return 0 if reason != "timeout" else 1
 
 
-def _resolve_member_changed_files(member: dict) -> list[str]:
+def _git_committed_files_since(worktree_dir: str, base_head: str | None) -> set[str]:
+    if not base_head:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "diff", "--name-only", "-z", f"{base_head}..HEAD"],
+            cwd=worktree_dir,
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode != 0 or not proc.stdout:
+        return set()
+    raw = proc.stdout.decode("utf-8", errors="replace")
+    return {item for item in raw.split("\0") if item}
+
+
+def _resolve_member_changed_files(member: dict, base_head: str | None = None) -> list[str]:
     wt = member.get("worktreePath")
     if wt and os.path.isdir(wt):
+        found: set[str] = set()
+        found.update(_git_committed_files_since(wt, base_head))
         _, live_files = get_git_changes(wt)
-        if live_files:
-            return sorted({path for _, path in live_files if path})
+        for _, path in live_files:
+            if path:
+                found.add(path)
+        if found:
+            return sorted(found)
     return sorted({str(p) for p in (member.get("changedFiles") or []) if p})
 
 
@@ -999,8 +1035,11 @@ def _cmd_check(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
 
     protected = list(team.get("protectedPaths") or [])
+    base_head = team.get("baseHead")
     members_report: dict[str, dict] = {}
     protected_violations: list[dict] = []
     ownership_violations: list[dict] = []
@@ -1009,7 +1048,7 @@ def _cmd_check(argv: list) -> int:
     for name, m in (team.get("members") or {}).items():
         if not isinstance(m, dict):
             continue
-        files = _resolve_member_changed_files(m)
+        files = _resolve_member_changed_files(m, base_head=base_head)
         owns = list(m.get("owns") or [])
         members_report[name] = {
             "status": m.get("status"),
@@ -1112,6 +1151,8 @@ def _cmd_stop(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
 
     members = team.get("members") or {}
     if member_slug:
@@ -1152,6 +1193,8 @@ def _cmd_close(argv: list) -> int:
     team = reconcile_team_state(team_dir)
     if not team:
         return cli._print_cli_error(f"Error: Team '{team_slug}' not found in {target_cwd}.", as_json=args.as_json)
+    if team.get("status") != "active":
+        return cli._print_cli_error(f"Error: Team '{team_slug}' is closed.", as_json=args.as_json)
 
     members = team.get("members") or {}
     stopped = [
