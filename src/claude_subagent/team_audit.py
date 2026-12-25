@@ -260,14 +260,13 @@ def cleanup_clean_worktrees(members: dict, target_cwd: str) -> list[dict]:
 
 
 def audit_team_contracts(team: dict) -> dict:
-    """Evaluate protected shared files, per-member ownership, cross-member overlaps, and no-op writers."""
+    """Evaluate protected shared files, per-member ownership, and cross-member overlaps."""
     protected = list(team.get("protectedPaths") or [])
     base_head = team.get("baseHead")
     repo_cwd = team.get("cwd")
     members_report: dict[str, dict] = {}
     protected_violations: list[dict] = []
     ownership_violations: list[dict] = []
-    no_op_writers: list[str] = []
     file_writers: dict[str, list[str]] = {}
 
     for name, member in (team.get("members") or {}).items():
@@ -281,8 +280,6 @@ def audit_team_contracts(team: dict) -> dict:
             "worktreePath": member.get("worktreePath"),
             "changedFiles": files,
         }
-        if member.get("status") == "done" and not member.get("readonly") and not files:
-            no_op_writers.append(name)
         for path in files:
             file_writers.setdefault(path, []).append(name)
             for pat in protected:
@@ -305,5 +302,4 @@ def audit_team_contracts(team: dict) -> dict:
         "protectedViolations": protected_violations,
         "ownershipViolations": ownership_violations,
         "overlaps": overlaps,
-        "noOpWriters": sorted(no_op_writers),
     }

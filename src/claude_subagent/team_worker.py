@@ -178,12 +178,7 @@ def _persist_member_completion(
     if applied and isinstance(updated_member, dict):
         sess_label = f"#{updated_member['sessionId']}" if updated_member.get("sessionId") is not None else "-"
         changed_n = len(updated_member.get("changedFiles") or [])
-        noop_tag = (
-            " [no files changed]"
-            if (final_status == "done" and not updated_member.get("readonly") and changed_n == 0)
-            else ""
-        )
-        summary = f"Finished ({final_status}, session {sess_label}, {changed_n} file(s) changed){noop_tag}."
+        summary = f"Finished ({final_status}, session {sess_label}, {changed_n} file(s) changed)."
         preview = _preview_report(updated_member.get("lastReport"), max_len=120)
         if preview:
             summary += f" — {preview}"

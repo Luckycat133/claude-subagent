@@ -537,16 +537,11 @@ def _cmd_status(argv: list) -> int:
             wt = m.get("worktreeBranch") or m.get("worktreePath") or "shared"
             changed_n = len(m.get("changedFiles") or [])
             model = m.get("model") or "default"
-            noop_tag = (
-                " [no files changed]"
-                if (m.get("status") == "done" and not m.get("readonly") and changed_n == 0)
-                else ""
-            )
             preview = _preview_report(m.get("lastReport"), max_len=100)
             preview_part = f' | report="{preview}"' if preview else ""
             lines.append(
                 f"  - `{m['name']}` ({m.get('role', 'worker')}) | state=`{m.get('status')}` | "
-                f"session={sid} | model=`{model}` | owns=`{owns}` | wt=`{wt}` | changed={changed_n}{noop_tag}{preview_part}"
+                f"session={sid} | model=`{model}` | owns=`{owns}` | wt=`{wt}` | changed={changed_n}{preview_part}"
             )
     print("\n".join(lines))
     return 0
@@ -765,14 +760,9 @@ def _cmd_wait(argv: list) -> int:
         print(f"Team `{team_slug}` wait finished: {reason} (board=#{head_seq})")
         for m in members_map.values():
             changed_n = len(m.get("changedFiles") or [])
-            noop_tag = (
-                " [no files changed]"
-                if (m.get("status") == "done" and not m.get("readonly") and changed_n == 0)
-                else ""
-            )
             preview = _preview_report(m.get("lastReport"), max_len=100)
             preview_part = f" — {preview}" if preview else ""
-            print(f"  - {m['name']}: {m.get('status')} (exit={m.get('exitCode')}, changed={changed_n}){noop_tag}{preview_part}")
+            print(f"  - {m['name']}: {m.get('status')} (exit={m.get('exitCode')}, changed={changed_n}){preview_part}")
         for msg in new_msgs:
             print(f"  board #{msg['seq']} {msg['sender']}: {msg['text']}")
     return 0 if reason != "timeout" else 1
@@ -815,11 +805,6 @@ def _cmd_check(argv: list) -> int:
         lines.append("- **Cross-member overlaps**:")
         for o in report["overlaps"]:
             lines.append(f"  - `{o['path']}` touched by {', '.join(o['members'])}")
-    if report.get("noOpWriters"):
-        lines.append(
-            f"- **No-op writer warning** (0 files changed): {', '.join(report['noOpWriters'])} "
-            f"(inspect with `claude-subagent team logs {team_slug} <member>`)"
-        )
     print("\n".join(lines))
     return 0 if ok else 1
 
