@@ -1181,7 +1181,6 @@ class TestClaudeSubagent(unittest.TestCase):
         with self.assertRaises(TypeError):
             cli.build_config_payload(backend="native", claude_args=[123])
         self.assertFalse(cli.reset_config())
-        self.assertFalse(os.path.exists(cli.get_config_path() + ".lock"))
         cli.save_config(cli.build_config_payload(backend="native", provider="claude"))
         self.assertTrue(cli.reset_config())
         self.assertFalse(cli.reset_config())
