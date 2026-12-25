@@ -1,149 +1,118 @@
-# Team & Swarm Planning, Adaptive Prompting, and Model Tiering
+# Team Collaboration, Native vs. Controlled Orchestration & Model Tiering
 
-Grounded in Anthropic's multi-agent engineering practices (*Building Effective Agents*, *How we built our multi-agent research system*, Claude Code subagents) and production coding-agent workflows.
-
----
-
-## 1. Single Loop vs. Subagent vs. Swarm (Anti-Sprawl Gate)
-
-Subagents trade higher token spend (**5–15×** a single chat) and coordination overhead for isolated context, parallel wall-clock speed, and independent verification. Default to the simplest pattern that solves the task cleanly:
-
-| Pattern | When to Use | Avoid When |
-|---|---|---|
-| **Single Loop (do it yourself)** | Quick lookups, 1–3 file edits, strictly sequential steps, tight interactive iteration | Reading 15+ files, noisy test/build logs, or 2+ independent tracks |
-| **1 Subagent (Context Compressor / Worker)** | Broad repo exploration (`--readonly`), noisy test-fix loops, or 1 isolated feature (`-w`) | Trivial 2-minute edits where prompt setup costs more than doing the edit |
-| **Parallel Team (2–4 Workers)** | 2–4 disjoint modules/repos, parallel research + implementation, or writer → fresh reviewer | Shared mutable files without `-w` isolation, or tight sequential dependencies |
-| **Multi-Role Swarm (3–4 Roles + Rotation)** | Large multi-sprint projects needing continuous dev, QA, ops/CI, and docs/release discipline | One-off fixes (over-engineered swarms create coordination drag) |
-
-### Non-Negotiable Division-of-Labor Rules
-1. **Zero Context Inheritance**: A subagent **never** sees your main conversation history, auto-memory, or prior skills. Never write *"implement what we just discussed"*. Include exact file paths, contracts, raw error messages, and acceptance commands directly in the brief.
-2. **Single Writer per File or Shared Runtime**: Never assign two concurrent workers to edit overlapping files or control the same live server/GUI. Use `-w <branch>` to give parallel writers isolated git worktrees.
-3. **Least-Privilege Tool Scoping**: Give exploration and review workers `--readonly` (`Read,Grep,Glob`) or `--role review`—never write/mutation tools they do not need.
-4. **Summary-Only Compression**: Ask workers to absorb noisy logs/files in their disposable context and return only structured findings, exact `file:line` references, diff stats, and verification output.
-5. **Workspace Binding**: Sessions `#1`, `#2`, and `-c` bind strictly to the canonicalized `-C` (`--cwd` / `--workspace`) path, regardless of where the orchestrator runs.
+Practical engineering patterns for choosing the right level of autonomy, coordinating multi-worker changes cleanly, and calibrating briefs across model tiers.
 
 ---
 
-## 2. Proven Team & Swarm Topologies
+## 1. Execution Spectrum: Direct -> Single Subagent -> Native Lead -> Controlled Team
 
-### 1. Scout → Parallel Implementers
-Best when the target area spans unfamiliar subsystems.
-1. Dispatch 1 read-only scout (`claude-subagent -C <repo> --role research "..."`) to map entrypoints, contracts, and test commands.
-2. Partition edits into disjoint file scopes (or `-w <slice>` worktrees) and launch 1–3 implementers concurrently in the same turn.
-3. Coordinator integrates diffs, resolves cross-slice interfaces, and runs combined verification.
+Every extra agent adds context-boot tokens and coordination overhead. Pick the lightest mode that genuinely pays for itself:
 
-### 2. Parallel Writers → Fresh Independent Read-Only Reviewer
-Best for refactors, concurrency/security changes, or multi-module features.
-1. Dispatch writers with exclusive path ownership or separate `-w <name>` worktrees.
-2. Dispatch a **fresh** read-only reviewer (`claude-subagent -C <repo> --role review "..."`) given **only** the requirement, exact diff/paths, and 1–3 concrete risk questions—**never** the implementer's self-praise or reasoning chain.
-3. Feed actionable `file:line` findings back to the owning implementer via `claude-subagent send <id> -C <repo> "..."` and re-verify until clean.
+| Mode | Command Surface | Best Fit | Trade-Off |
+|---|---|---|---|
+| **Direct** | No subagent | Quick lookups, 1–3 file edits, tightly coupled sequential work | Zero coordination tax; shares your context |
+| **Single Subagent** | `claude-subagent -C <repo> "..."` | Context compression (`--readonly`), noisy test-fix loops, one isolated feature (`-w`) | Clean context & resumable `#1`, single track |
+| **Native Claude Lead** | `claude-subagent -C <repo> --agents <json> "..."` | Multi-part goal where one Claude Code Lead dynamically decomposes & runs internal `Task` / `SendMessage` / `EnterWorktree` / `Workflow` workers | Lowest orchestrator friction (1 command, live nested progress via auto `--forward-subagent-text`), but single provider/route and internal merge control |
+| **Controlled Multi-Session Team** | `claude-subagent team init/spawn/wait/check/close` | Parallel workstreams needing mixed models/providers, explicit `--owns` / `--protect` file boundaries, a shared board (`board`/`post`), and coordinator-gated serial merges | Full external visibility & contract enforcement across independent `#1`, `#2` sessions |
 
-### 3. Persistent Implementer Loop (+ Forking)
-Best for deep single-module features or iterative test-fix work.
-1. Start session `#1` with a clear goal and verification command.
-2. Inspect real `git diff` and test output yourself after each turn.
-3. Send targeted deltas via `send 1 -C <repo> "..."` so `#1` keeps full context—or branch a risky alternative with `fork 1 -C <repo> "..."` without polluting `#1`.
-
-### 4. Multi-Repo Fan-Out
-Best when an audit or coordinated update spans multiple repositories.
-1. Preflight `git remote -v` to separate user-owned repos from read-only third-party clones.
-2. Launch 1 `claude-subagent -C <repo> "..."` per repository concurrently (relying on the default unlimited timeout). Each repo maintains its own clean `#1`, `#2` registry.
-
-### 5. Multi-Role Swarm & Sprint Rotation (Continuous Projects)
-Best for ongoing repositories managed across multiple cycles:
-- **Coordinator (you)**: Owns task decomposition, single-writer boundaries, integration, git commits/pushes, and user approvals. Never lets workers collide on files or external side effects.
-- **4 Distinct Roles**:
-  - **Dev Core** *(only repo writer during a sprint)*: Implements scoped changes + regression tests.
-  - **QA / Adversarial Reviewer** *(read-only)*: Audits diff, runs tests/builds/hygiene checks, and bounces concrete `file:line` issues back to Dev until 0 blockers remain.
-  - **Ops / Packaging** *(read-only during Dev)*: Checks CI health, build warnings, dependencies, branches, and release readiness.
-  - **Docs / Growth** *(read-only on code)*: Keeps docs, changelogs, and user-approved external channels accurate.
-- **Rotation & Handoff**: Rotate role ownership across sprints (e.g., previous QA takes Dev; previous Dev takes QA) so blind spots get caught. Require a short handoff note per cycle: `baseline SHA`, `verified diff & test count`, `open risks`, and `next priority`. Park idle workers between sprints.
+### Interoperating With Native Claude Code Background Sessions
+- `claude-subagent ps --native` queries native `claude agents --json` alongside workspace subagent sessions so you can see running interactive or `claude --bg` sessions before spawning duplicate work.
+- Claude Code's experimental interactive Agent Teams (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, `tmux`/split-pane teammates) require an interactive terminal session and do not spawn extra teammate tools inside `-p` print mode. In headless `-p`, native `Task`, `ListAgents`, `SendMessage`, `EnterWorktree`/`ExitWorktree`, `Workflow`, and `--agents` already work out of the box.
 
 ---
 
-## 3. Adaptive Prompting: Strong Models vs. Weak / Small / Local Models
+## 2. Team Collaboration Principles
 
-Match prompt density and task size to the worker model's capability. Over-specifying hurts strong reasoning models; under-specifying breaks weak/local models.
+What makes parallel agents actually ship clean code is rarely the spawner—it is **context architecture and the integration contract**:
 
-| Dimension | Strong / Frontier / Reasoning Models *(e.g. Opus, Sonnet, flagship reasoning)* | Weak / Small / Fast / Local Models *(e.g. Haiku, 7B–35B local Ollama, cheap/free tiers)* |
-|---|---|---|
-| **Prompt Style** | **Concise, goal- & constraint-driven**: state outcome, boundaries, and verification, then get out of the way | **Detailed, structured scaffolding**: narrow atomic scope, explicit file/symbol pointers, ordered step checklist |
-| **Task Size** | Multi-file feature, root-cause debugging, architectural review | One narrow, concrete sub-task per call (1–3 files or single mechanical transform) |
-| **Examples / Few-Shot** | Omit unless a strict wire/output schema is required (excess examples degrade native reasoning) | Include 1 concrete input/output example or enforce `--json-schema` |
-| **Failure Mode** | Wasted "search token tax" if prompt is bloated/contradictory; deep errors if premise is wrong | Drift, missed edge cases, or plausible-looking code that silently fails tests |
-| **Verification** | Verification command + fresh independent review on risky diffs | Mandatory deterministic test/lint command + strict coordinator `git diff` audit |
+1. **Subagents are for context control & orthogonal work, not org charts**:
+   - Resist modeling human corporate hierarchies ("CEO -> PM -> dev -> QA") where agents burn tokens writing alignment memos. Split work only when context isolation, breadth-first exploration, or genuinely disjoint code slices pay back the coordination overhead.
+2. **Artifact-based handoffs & single-writer shared surfaces**:
+   - Summarizing nuanced decisions through chat handoffs is lossy—parallel workers acting on vague summaries make conflicting implicit design choices ("code fighting itself"). When multiple workers share types, APIs, or invariants, anchor the contract in a concrete file or spec on disk so everyone reads the same ground truth.
+   - Assign disjoint directories or files per writer (`--owns src/auth/,tests/test_auth.py -w wt-auth`), and keep shared surfaces coordinator-owned (`--protect pyproject.toml,package-lock.json,CHANGELOG.md,src/routes.py`). When a worker needs a protected-file change, it posts the requested edit to the board (`team post`) and stops.
+3. **Closed-loop verification & no cascading false completions**:
+   - Give every worker a deterministic way to verify its own work (tests, typechecks, linters) and ask for exact `file:line` references, diff stats, and exact command + exit status rather than reassuring prose.
+   - Never unblock downstream work on an upstream worker's unverified claim—verify real diffs and test results first so one flawed slice doesn't poison dependent tasks.
+4. **Serial rebase & verify integration**:
+   - Run `claude-subagent team check <team> -C <repo>` before merging to catch ownership drift, protected-file edits (including renames), or cross-member overlaps, and read each member's actual `worktreeBranch` and `worktreePath` from `team status --json` (native Claude Code `-w <name>` typically creates branch `worktree-<name>`).
+   - Integrate one worktree branch at a time, re-running combined tests after each merge so any regression points immediately to one slice instead of a three-way tangle.
+5. **Independent adversarial review (countering conformity bias)**:
+   - Same-model agents reviewing each other easily fall into false consensus when handed a reassuring summary. Give a fresh `--readonly` / `--role review` worker the requirement, diff, and concrete failure-mode questions—without the author's self-assessment—so it forms an independent verdict.
+6. **Bounded concurrency & clean teardown**:
+   - Keep active teams lean (typically 2–4 members; 3–5 max). Use `team wait` instead of manual polling loops, inspect member logs with `team logs <team> <member>`, inspect `git status --short`, and close teams (`team close --cleanup-worktrees`) once worktrees are integrated or ready to remove (`team close` refuses by default if any member worktree still has uncommitted edits).
 
-### Template A — Strong / Frontier / Reasoning Models (Concise Goal Brief)
-Keep it short and high-signal. Omit lines that do not apply:
+---
 
-```text
-Goal: <concrete outcome & acceptance criteria>
-Scope: <owned files/dirs to edit, OR "READ-ONLY">
-Boundaries: <off-limits files/services, compatibility invariants, non-obvious constraints>
-Verification: <exact test/lint/build command(s) to run>
-Return: <concise format: verdict, file:line findings, diff summary, test exit code>
+## 3. Common Orchestration Patterns
+
+### Pattern A — Native Claude Lead (Autonomous Single-Route Fan-Out)
+Use when Claude Code itself should decide whether to handle a task inline or spin up internal specialists:
+```bash
+claude-subagent -C /repo \
+  --agents '{"scout":{"description":"Read-only repo explorer","prompt":"Trace entrypoints and cite file:line."},"reviewer":{"description":"Independent bug reviewer","prompt":"Audit diffs for regressions and edge cases."}}' \
+  "Goal: Fix token refresh race in src/auth/. Use scout if needed, implement with regression tests, and have reviewer audit the diff before finishing."
 ```
+`--forward-subagent-text` activates automatically when `--agents` is passed in `stream-json` mode, so stderr shows `[subagent]` live progress while internal workers run.
 
-**What to leave out for strong models:**
-- Do **not** paste file contents the worker can read directly in `-C <repo>`.
-- Do **not** micromanage line-by-line steps unless an exact API/wire format is mandated.
-- Do **not** add vague superlatives or filler (*"you are the world's best architect"*, *"be careful"*, *"write clean code"*).
+### Pattern B — Controlled Parallel Worktrees + Serial Integration
+Use when you want strict ownership checks, mixed models/providers, or coordinator-controlled merges:
+```bash
+claude-subagent team init v07-sprint -C /repo \
+  --goal "Add rate limiting and update CLI docs" \
+  --protect pyproject.toml,CHANGELOG.md
 
-### Template B — Weak / Small / Fast / Local Models (Structured Step-by-Step Brief)
-Give explicit working memory and shrink the blast radius:
+claude-subagent team spawn v07-sprint core \
+  "Implement token-bucket limiter in src/ratelimit/ and pass pytest tests/test_ratelimit.py -q." \
+  -C /repo -w wt-core --owns src/ratelimit/,tests/test_ratelimit.py --bg
 
-```text
-Single Task: <one narrow, atomic change or read-only extraction>
-Target Files & Symbols:
-- <path/to/file.py>: <exact function/class or line range>
-- <tests/test_x.py>: <exact test class to extend>
+claude-subagent team spawn v07-sprint docs \
+  "Document rate-limit flags in docs/rate-limiting.md based on src/ratelimit/." \
+  -C /repo -w wt-docs --owns docs/rate-limiting.md --bg
 
-Ordered Steps:
-1. Read ONLY the target files above and inspect <specific edge case>.
-2. Add a failing regression test in <tests/test_x.py> covering <exact input -> expected output>.
-3. Make the minimal edit in <path/to/file.py> without changing unrelated functions or public signatures.
-4. Run `<exact command>` and report the raw exit code and test count.
-
-Hard Rules:
-- Do NOT edit files outside Target Files.
-- Do NOT add dependencies or refactor unrelated code.
-- If anything is unclear or fails twice, stop and report the exact command output instead of guessing.
-
-Output Format:
-- Changed files + 1-line reason each
-- Exact command run + pass/fail count
+claude-subagent team wait v07-sprint -C /repo
+claude-subagent team check v07-sprint -C /repo --json
+claude-subagent team board v07-sprint -C /repo
 ```
+If a member needs follow-up edits, resume its exact session & worktree with `claude-subagent team send v07-sprint core "Handle burst=0 cleanly and re-run pytest."`.
+
+### Pattern C — Multi-Repo Fan-Out or Ongoing Role Rotation
+- **Multi-repo**: Preflight `git remote -v` to separate user-owned repos from read-only third-party clones, then launch one plain native `claude-subagent -C <repo> "..."` per repo.
+- **Ongoing sprints**: Rotate who writes vs. who reviews across releases (author never self-approves), keep handoff notes brief (`baseline SHA`, verified tests, open risks, next priority), and keep shared release files coordinator-owned.
 
 ---
 
-## 4. Cost- & Time-Aware Model Selection (With Strict User Consent)
+## 4. Writing Effective Briefs & Inter-Agent Messages
 
-Always inspect the user's real setup first via `claude-subagent doctor --json` and `claude-subagent models` (do not assume every user has paid Claude, Ollama, or OpenRouter).
+Most multi-agent failures are specification, handoff, or verification failures—not model weakness. Keep prompts and peer messages clear, grounded, and free of ceremony:
 
-### How to Reason About Model Tiers (Cost vs. Latency vs. Depth)
-| Tier | Typical Examples | Best Fit (Saves Cost & Time) |
-|---|---|---|
-| **Fast / Cheap / Local / Free** | `haiku`, local Ollama (`--provider ollama`), free OpenRouter tiers, fast web routes | Read-only repo search (`Grep`/`Glob`), log compression, mechanical batch edits, doc link audits, tightly scaffolded unit tests |
-| **Balanced / Standard** | `sonnet` or mid-tier coding models | Everyday multi-file features, bug-fix + test loops, standard PR reviews |
-| **Strong / Frontier** | `opus` or flagship reasoning models | Tricky concurrency/race bugs, subtle security/architecture audits, tangled merge conflicts, final high-stakes review |
+### Initial Briefs (Spawn / Delegation)
+- **Prevent the "telephone game."** When translating a user request into a worker brief, coordinators often paraphrase away critical negative constraints (*"don't break the legacy API"*, exact flags, IDs, or forbidden files). Pass user invariants, exact identifiers, and negative constraints verbatim—or point workers at a shared spec file on disk—instead of summarizing them loosely.
+- **Self-contained by reference, not by copy-paste.** A fresh worker cannot see your parent conversation, so avoid implicit references (*"fix what we just discussed"*, *"handle the second case"*). State the concrete goal, relevant file paths/symbols, raw failing output or reproducer, and exact verification command—without dumping entire files the worker can read directly or padding prompts with persona fluff (*"you are a 10x architect"*).
+- **Compression-on-ascent & disjoint scope for exploration.** Read-only scouts exist to absorb noisy exploration and return high-density signal. Specify a tight return format (e.g., concise table or bullets with `file:line`, no raw log dumps), give a rough effort bound so simple lookups don't sprawl, and partition parallel scouts into mutually exclusive angles/directories so they don't duplicate searches.
+- **Explicit write boundaries & stop conditions.** State what paths belong to the worker (`--owns`), what shared files are off-limits (`--protect`), and when to stop and report back instead of improvising (e.g., if a protected file needs changing, requirements conflict, or the same verification error repeats twice). This prevents workers from editing lockfiles, weakening tests to make CI pass, or looping blindly.
+- **Unanchored, adversarial reviews & investigations.** When delegating a review or root-cause hunt, pass the requirement, raw diff/symptom, and specific risk questions—not the author's diagnosis or *"I fixed X, please confirm"*. Leading conclusions trigger conformity bias.
+- **Calibrate density to model capability:**
+  - *Strong / frontier / reasoning models* (Opus, Sonnet, flagship reasoning): Give goal, non-obvious invariants, write scope, closed-loop verification command, and return shape—then get out of the way. Over-prescribing line-by-line edits wastes tokens and narrows reasoning.
+  - *Weak / small / fast / local models* (Haiku, 7B–35B Ollama, cheap/free tiers): Shrink each call to one atomic change or extraction. Name exact target files and symbols, provide ordered steps, enforce strict output shape with `--json-schema` when needed, and set a clear stop condition.
 
-Other cost/latency levers when supported by the active route: `--effort low|medium|high|xhigh|max` (match reasoning depth to task difficulty) and `--budget <usd>` (hard spend ceiling).
-
-### Strict Non-Override Consent Policy (Mandatory)
-Having model-tiering knowledge does **not** authorize silently changing the user's model:
-1. **Default is sacred**: Always execute on the user's persisted `defaultRoute` (and any rules/overrides already explicitly approved in `policies.usagePolicy` or `policies.scenarioOverrides`).
-2. **Never silently switch models or spend money**: Do **not** pass `-m <other>` or `--provider <other>` to switch to a different/paid model, and never mutate `~/.config/claude-subagent/config.json` defaults, unless the user explicitly requested or approved it.
-3. **Propose transparently when a switch genuinely helps**: If the task would materially benefit from a different tier (e.g., offloading 15 read-only scans to a free/fast model to save time & quota, or escalating a stubborn concurrency bug or tool-calling failure to a stronger model), briefly present:
-   - **Target**: which worker/subtask would use it;
-   - **Proposed override**: exact one-shot flag (e.g., `-m haiku` or `-m sonnet` or `--provider ollama`);
-   - **Why**: expected cost, latency, or reliability gain;
-   - **Guarantee**: one-shot only—saved default route stays untouched (unless the user chooses to save a `scenarioOverride`).
-   Wait for the user's confirmation before running with the override.
+### Follow-Ups, Intentional Compaction & Peer Messaging (`send`, `team send`, `team post`, `SendMessage`)
+- **Send state deltas, not conversation theater.** Skip pleasantries (*"On it!"*, *"Looks good!"*) and long essay recaps on shared boards. Good peer messages are compact and actionable: `@recipient`, concrete `file:line`, changed interface or assumption, exact verification command + exit status, or one explicit blocker/question.
+- **Quote raw evidence on follow-ups.** When resuming a worker (`send` / `team send`), include the exact failing output and `file:line` plus the specific delta needed—never vague *"it still fails, try again"* and never re-paste the whole initial brief.
+- **Compact intentionally across phases (Research -> Plan -> Implement):**
+  - Long threads accumulate context rot well before hitting token limits. Rather than endlessly lecturing a noisy or drifting session, distill verified findings/specs into a crisp artifact or brief and launch a fresh session.
+  - Use `send` / `team send` for surgical follow-ups on the same slice where live worktree context helps; `fork` to branch an alternative design from a clean checkpoint; and a **fresh session** for phase transitions, unrelated tasks, independent reviews, or after context drift / tool degradation.
+- **Verify real artifacts over fluent summaries.** Ask for exact commands, exit codes, and `file:line` references in replies, and verify disk/git state (`git status --short`, `git diff --stat`, `team check`) and key checks yourself before integrating.
 
 ---
 
-## 5. Integration & Closeout Checklist
+## 5. Model Tiering & Explicit User Consent
 
-- **Shared working tree**: Edits made without `-w` are already on disk—inspect `git diff` directly; never re-apply prose snippets.
-- **Worktree workers (`-w`)**: Passing tests on a worktree branch do **not** update the main branch. Inspect the worktree diff, merge or cherry-pick into the target branch, run integrated verification, and remove temporary worktrees. Resuming a worktree session (`send <id>`) preserves its `worktree_path` for git reporting.
-- **Dirty repos**: `claude-subagent` snapshots pre-existing dirty files before non-worktree runs (resolved from git repo root) and reports run-delta changes. Still double-check `git status --short` and `git diff` before final delivery.
+Inspect `claude-subagent doctor --json` and `claude-subagent models` before reasoning about tiers:
+
+| Tier | Typical Fit |
+|---|---|
+| **Fast / Cheap / Local / Free** (`haiku`, local Ollama, free OpenRouter) | Read-only repo search, log compression, link/doc audits, tightly scaffolded mechanical edits |
+| **Balanced** (`sonnet`, mid-tier coding models) | Everyday multi-file features, test-fix loops, standard reviews |
+| **Strong / Frontier** (`opus`, flagship reasoning) | Subtle concurrency/security bugs, architecture refactors, tangled merges, high-stakes audits |
+
+**Consent rule**: Always default to the user's saved `defaultRoute` (and pre-approved `policies.scenarioOverrides` / `policies.usagePolicy`) with its default effort. When a different tier would save substantial cost/time or break through a hard bug, state the target subtask, exact one-shot flag (`-m`, `--provider`, or `--effort`), and expected tradeoff—and wait for explicit user approval before switching.

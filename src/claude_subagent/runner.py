@@ -11,10 +11,6 @@ import uuid
 from .configuration import format_setup_required_message
 
 
-def _resolve_mcp_strictness(with_mcp: bool, strict_mcp: bool, mcp_configs: list | None, policies: dict) -> bool:
-    return False if with_mcp else (True if (strict_mcp or mcp_configs) else bool(policies.get("strictMcp", True)))
-
-
 def _resolve_session_target(
     target_cwd: str,
     resume: str | None,
@@ -37,12 +33,56 @@ def _resolve_session_target(
     return entry["session_id"], (None if fork_session else entry.get("id")), entry.get("title"), entry.get("worktree_path"), prior_model, None
 
 
+def _merge_default_claude_args(
+    saved_args: list | None,
+    extra_claude_args: list | None,
+    *,
+    chrome: bool | None = None,
+    effort: str | None = None,
+    with_mcp: bool = False,
+) -> list:
+    from . import cli
+
+    tokens = [x for x in saved_args if isinstance(x, str) and x.strip()] if isinstance(saved_args, (list, tuple)) else []
+    extra = list(extra_claude_args or [])
+
+    strip_chrome = chrome is not None or cli._has_claude_flag(extra, "--chrome", "--no-chrome")
+    strip_effort = bool(effort) or cli._has_claude_flag(extra, "--effort")
+    strip_strict_mcp = bool(with_mcp)
+
+    filtered = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if strip_chrome and (
+            tok in ("--chrome", "--no-chrome")
+            or tok.startswith(("--chrome=", "--no-chrome="))
+        ):
+            i += 1
+            continue
+        if strip_effort:
+            if tok == "--effort":
+                i += 2 if (i + 1 < len(tokens) and not tokens[i + 1].startswith("-")) else 1
+                continue
+            if tok.startswith("--effort="):
+                i += 1
+                continue
+        if strip_strict_mcp and (tok == "--strict-mcp-config" or tok.startswith("--strict-mcp-config=")):
+            i += 1
+            continue
+        filtered.append(tok)
+        i += 1
+
+    return filtered + extra
+
+
 def execute_subagent(
     prompt: str, cwd: str | None = None, resume: str | None = None, continue_session: bool = False,
     worktree: str | None = None, model: str | None = None, provider: str | None = None, budget: float | None = None,
     timeout: int | None = None, bare: bool = False, strict_mcp: bool = False, with_mcp: bool = False,
-    mcp_configs: list | None = None, chrome: bool = False, allowed_tools: str | None = None,
-    disallowed_tools: str | None = None, agent: str | None = None, role: str | None = None, readonly: bool = False,
+    mcp_configs: list | None = None, chrome: bool | None = None, allowed_tools: str | None = None,
+    disallowed_tools: str | None = None, agent: str | None = None, agents: str | None = None,
+    forward_subagent_text: bool = False, role: str | None = None, readonly: bool = False,
     effort: str | None = None, title: str | None = None, add_dirs: list | None = None,
     append_system_prompt: str | None = None, permission_mode: str | None = None,
     allow_unconfigured: bool = False, max_output_chars: int | None = None, raw_json: bool = False,
@@ -88,12 +128,34 @@ def execute_subagent(
     except ValueError as e:
         return error_result(str(e), f"Error: {e}")
 
-    has_agent = bool(eff_agent) or cli._has_claude_flag(extra_claude_args, "--agent")
-    if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(extra_claude_args, "--model"):
+    saved_claude_args = ((config or {}).get("policies") or {}).get("claudeArgs")
+    merged_extra_claude_args = _merge_default_claude_args(
+        saved_claude_args,
+        extra_claude_args,
+        chrome=chrome,
+        effort=effort,
+        with_mcp=with_mcp,
+    )
+
+    has_agent = bool(eff_agent) or cli._has_claude_flag(merged_extra_claude_args, "--agent")
+    if eff_backend == "crouter" and has_agent and not cli._has_claude_flag(merged_extra_claude_args, "--model"):
         eff_model = cli.resolve_crouter_model(eff_provider, eff_model, crouter_path=resolved_crouter) or eff_model
 
     eff_permission_mode = permission_mode or cfg_perm or "bypassPermissions"
-    eff_strict_mcp = _resolve_mcp_strictness(with_mcp, strict_mcp, mcp_configs, (config or {}).get("policies") or {})
+    eff_strict_mcp = False if with_mcp else (
+        bool(strict_mcp or mcp_configs) or cli._has_claude_flag(merged_extra_claude_args, "--strict-mcp-config")
+    )
+    eff_chrome = chrome
+    if eff_chrome is None:
+        if cli._has_claude_flag(merged_extra_claude_args, "--chrome"):
+            eff_chrome = True
+        elif cli._has_claude_flag(merged_extra_claude_args, "--no-chrome"):
+            eff_chrome = False
+    eff_effort = effort
+    try:
+        resolved_agents = cli.resolve_agents_input(agents) if agents else None
+    except (ValueError, TypeError) as e:
+        return error_result(str(e), f"Error: {e}")
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
 
     target_session_uuid, target_numeric_id, target_title, prior_worktree_path, prior_model, sess_err = _resolve_session_target(
@@ -112,10 +174,11 @@ def execute_subagent(
             resume_uuid=target_session_uuid, continue_session=continue_session, session_id=pre_session_uuid,
             worktree=worktree, budget=budget, bare=bare, strict_mcp=eff_strict_mcp,
             allowed_tools=eff_allowed_tools, disallowed_tools=disallowed_tools, agent=eff_agent,
-            effort=effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
-            permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=chrome,
+            agents=resolved_agents, forward_subagent_text=forward_subagent_text,
+            effort=eff_effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
+            permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=eff_chrome,
             mcp_configs=mcp_configs, fork_session=fork_session, fallback_model=fallback_model,
-            json_schema=resolved_schema, no_session_persistence=ephemeral, extra_claude_args=extra_claude_args,
+            json_schema=resolved_schema, no_session_persistence=ephemeral, extra_claude_args=merged_extra_claude_args,
         )
     except ValueError as e:
         return error_result(str(e), f"Error: {e}")
@@ -124,9 +187,12 @@ def execute_subagent(
         return 0, cli._dump_json({
             "cwd": target_cwd, "routeSource": route_source, "backend": eff_backend,
             "provider": eff_provider, "model": eff_model, "agent": eff_agent,
+            "agents": resolved_agents,
+            "forwardSubagentText": bool(output_format == "stream-json" and (forward_subagent_text or resolved_agents)),
             "allowedTools": eff_allowed_tools, "permissionMode": eff_permission_mode,
-            "strictMcp": eff_strict_mcp, "chrome": chrome, "ephemeral": ephemeral,
+            "strictMcp": eff_strict_mcp, "chrome": eff_chrome, "effort": eff_effort, "ephemeral": ephemeral,
             "forkSession": fork_session, "sessionId": target_session_uuid or pre_session_uuid,
+            "claudeArgs": merged_extra_claude_args,
             "command": cmd, "shell": " ".join(shlex.quote(x) for x in cmd),
         })
 
@@ -281,7 +347,8 @@ def execute_subagent(
                 "prior_model": prior_model,
                 "actual_model": actual_model,
                 "eff_strict_mcp": eff_strict_mcp,
-                "chrome": chrome,
+                "chrome": eff_chrome,
+                "effort": eff_effort,
                 "elapsed_sec": elapsed_sec,
                 "payload": payload,
                 "effective_turns": effective_turns,

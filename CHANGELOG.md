@@ -2,13 +2,79 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
-## [Unreleased]
+## [0.7.1] - 2026-12-25
+
+### Added
+- **Direct teammate log & report inspection (`claude-subagent team logs <team> <member>`)**: Read-only subcommand (works on both active and closed teams) surfacing a teammate's persisted `lastReport`, session ID, and optional `--raw` / `--tail N` background worker log output (plus `--json`).
+- **Safe locked-worktree teardown (`claude-subagent team close --cleanup-worktrees`)**: Opt-in cleanup that unlocks and removes clean member git worktrees (handling Claude Code's default `locked` worktrees cleanly) while preserving the dirty-worktree safety guard.
+- **Instant visibility into silent no-op / refused workers**: Plain-text `team status`, `team wait`, and automatic `team board` completion posts now display a 1-line `lastReport` preview and a `[no files changed]` flag for non-readonly writers that exit `0` without changing any files; `team check` also reports `noOpWriters` in JSON and text warnings.
+
+## [0.7.0] - 2026-12-25
+
+### Added
+- **Native Claude Code Lead orchestration (`--agents`, `--forward-subagent-text`, `ps --native`, startup diagnostics)**:
+  - Added `--agents <json-or-file>` (with JSON object validation) so a single Claude Code coordinator can natively delegate to typed internal subagents via built-in `Task`, `SendMessage`, `ListAgents`, `EnterWorktree`, and `Workflow` tools.
+  - Added `--forward-subagent-text` (auto-enabled in `stream-json` mode when `--agents` is set) and upgraded `StreamStateTracker` to surface nested `[subagent]` activity via `parent_tool_use_id` without polluting root turn counts or model tracking, plus richer tool hints for `SendMessage`, `EnterWorktree`/`ExitWorktree`, `ListAgents`, `TaskStop`, `Monitor`, `Workflow`, `ScheduleWakeup`, and `CronCreate`.
+  - Added `ps --native` (`sessions list --native`) to query native `claude agents --json` sessions alongside workspace subagents with graceful degradation on older CLIs.
+  - Added read-only `claudeStartup` diagnostics in `doctor` reporting active `SessionStart` hooks and enabled plugins loaded on `-p` runs.
+- **Controlled Multi-Session Team Control Plane (`claude-subagent team ...`)**:
+  - Pure Python 3.9+ stdlib, zero-daemon team coordination split into cohesive modules (`team_store.py`, `team_audit.py`, `team_worker.py`, `teams.py`) stored atomically per workspace (`team.json` + sequence-locked `board.jsonl`): `team init`, `spawn` (blocking or `--bg` parallel background with persisted `lastReport` & log output), `send` (preserving team boundaries & pinned route), `status` (lock-free fast-path live PID reconciliation), `board`, `post` (with `@mentions`), `wait` (member finish / `--any` / `--since` board wakeup / `--timeout`), `check` (Integration Contract Audit for `--protect` shared paths, per-member `--owns` boundaries, committed/uncommitted renames, auto-pruned worktree branches, and cross-member overlaps), `stop`, `close` (dirty worktree safety guard + `--force`), and `list`.
+  - Hardened `_worker` spec containment (rejecting symlinks and paths outside `<teams_root>/.../runs/*.json`), prevented concurrent named `-w` worktree hijacking in `git_inspection.py`, ignored ephemeral `.claude/worktrees/` noise on non-worktree siblings, and fixed empty-field `IndexError` in `StreamStateTracker` for `SendMessage`/`Task` tool hints.
+- **Upgraded peer-level Team Collaboration & Prompt Craft Skill (`SKILL.md` & `references/team-topologies.md`)**:
+  - Teaches host agents an adaptive 4-level decision model (Direct -> Single Subagent -> Native Claude Lead -> Controlled Multi-Session Team), practical integration-contract collaboration, and research/community-backed prompt & messaging craft (anti-telephone-game verbatim constraints, artifact-based handoffs, compression-on-ascent, intentional cross-phase compaction, unanchored adversarial reviews, and real-artifact verification) without micromanaging capable models.
+
+## [0.6.4] - 2026-12-20
 
 ### Changed
-- Configured `[tool.ruff]` and `[tool.ruff.lint]` in `pyproject.toml` (`line-length = 120`, Python 3.9 target, `E`/`F`/`W`/`I`/`B`/`UP`/`SIM`), added `.ruff_cache/` to `.gitignore`, and cleared `ruff` errors in `tests/support.py` and owned CLI/config/telemetry/test files.
-- Hardened `.github/workflows/ci.yml` and `.github/workflows/publish.yml` with workflow `concurrency`, `timeout-minutes: 15`, and a lint/shellcheck step in CI.
-- Added CLI/config/telemetry/install regression tests in `tests/test_cli_ux_and_cleanup.py` and `tests/test_install_skill.py`.
-- Clarified `--role review` (`workflow-reviewer`) read-only tool limits (`Read, Glob, Grep`, no `Bash`) vs. `--allowed-tools Read,Glob,Grep,Bash` in `skills/claude-subagent/references/recipes-and-flags.md`.
+- **Generalize Agent Skill wording (`SKILL.md` & `references/team-topologies.md`)**: replaced incident-specific examples with concise, general principles—preserve native Claude Code defaults unless the task or user explicitly asks for overrides, and require consent before changing models, providers, or reasoning effort.
+
+## [0.6.3] - 2026-12-20
+
+### Changed
+- **Hardened Agent Skill anti-self-sabotage guardrails (`SKILL.md` & `references/team-topologies.md`)**: explicitly forbids orchestrators from hobbling engineering workers with unrequested `--bare` (strips CC to 3 tools and drops MCPs/plugins/`CLAUDE.md`/memory), `--ephemeral` (breaks `send` continuity and omits usage transcripts), `--strict-mcp`/`--no-chrome`, unrequested `--effort` overrides (must inherit the route default like `medium` unless user consents), artificial `--timeout`/read-line micro-caps, or restrictive `--agent` stubs on open-ended engineering work.
+
+## [0.6.2] - 2026-12-20
+
+### Fixed
+- **Concurrency-safe `reset_config()` & binary-file prompt resilience**: `reset_config()` now acquires the same exclusive config file lock as `save_config()` and handles concurrent removal cleanly; `_read_input_file()` catches `UnicodeDecodeError` so prompts matching binary filenames fall back safely to literal text.
+- **Richer live stream progress for `Agent` / `Skill` / `WebFetch`**: `StreamStateTracker` now surfaces `subagent_type` / `description`, `skill`, and `url` hints in stderr progress lines.
+
+### Changed
+- **CI lint gate & docs parity**: added a `ruff check` lint job to GitHub Actions CI, cleaned all 5 Ruff lint warnings (including `TypeError` for invalid `claude_args` types), removed the stale hardcoded version badge in `README.md` / `README.zh-CN.md` in favor of the live PyPI badge, synced `llms.txt` to `v0.6.2`, and added the Python 3.14 Trove classifier.
+
+## [0.6.1] - 2026-12-20
+
+### Added
+- **Generic persistent default `claude` args (`setup --claude-args`)**:
+  - Keep pure native interactive Claude Code (`claudeArgs: []`) as the out-of-the-box default, while giving users one clean generic knob to customize or disable default Claude flags persistently (e.g., `claude-subagent setup --claude-args "--no-chrome --strict-mcp-config"`, or `""` to clear back to native defaults).
+  - Supports single leading-dash values with space syntax (`--claude-args "--no-chrome"`), deduplicates and overrides conflicting flags cleanly when one-shot `--chrome`/`--no-chrome`/`--effort`/`--with-mcp` or `-- <extra>` args are passed, and keeps `--dry-run` / JSON metadata consistent with the effective command.
+
+## [0.6.0] - 2026-12-20
+
+### Changed
+- **Native interactive Claude Code by default (zero extra setup flags)**:
+  - `claude-subagent` now inherits your native Claude Code environment out of the box—no longer injecting `--strict-mcp-config` or `--no-chrome` by default, so your global/project MCP servers, Chrome setting, `CLAUDE.md`, plugins, LSPs, hooks, auto-memory, effort, and native `Agent` delegation all work identically to interactive `claude` with zero extra flags.
+  - Removed redundant `setup` policy knobs (`--match-cc`, `--chrome-default`, `--effort`, `--strict-mcp-default`, `--with-mcp-default`) and dropped `strictMcp`/`chrome`/`effort` clutter from `config.json` and `doctor` output. Legacy `schemaVersion=1` configs with those keys still load cleanly.
+  - Kept `--strict-mcp`, `--mcp-config`, `--chrome`, `--no-chrome`, `--effort`, and `--bare` strictly as optional one-shot overrides on individual runs (`--with-mcp` remains a hidden backwards-compatible no-op).
+
+## [0.5.1] - 2026-12-20
+
+### Fixed
+- **Unborn-HEAD (`git init`) change & initial-commit reporting**: `capture_git_baseline()` now falls back to `git rev-parse --is-inside-work-tree` when `HEAD` is unborn (including through `runner.py`'s `head_fn=cli.get_git_head` path), and `get_git_changes()` computes initial-commit stats against the repo's own empty tree (`git hash-object -t tree <devnull>`) so SHA-1 and SHA-256 newly initialized repos both report untracked files, run-deltas, and initial commits accurately.
+
+## [0.5.0] - 2026-12-20
+
+### Added
+- **Interactive Claude Code parity (`setup --match-cc`, `--chrome-default`, `setup --effort`)**:
+  - Added `claude-subagent setup --match-cc` preset (`strictMcp=false`, `chrome="inherit"`) so headless subagents inherit your native interactive Claude Code MCP servers, Chrome integration, `CLAUDE-subagent` plugins, LSPs, hooks, memory, and settings without forcing `--strict-mcp-config` or `--no-chrome`.
+  - Added `setup --chrome-default off|inherit|on` and one-shot `--chrome` / `--no-chrome` overrides (when resolved to `inherit`, neither `--chrome` nor `--no-chrome` is emitted).
+  - Added `setup --effort low|medium|high|xhigh|max|inherit` to persist a default reasoning effort (or clear back to Claude Code / `crouter` default with `inherit`), exposed in `--dry-run`, `doctor --json`, and `--json` delivery envelopes.
+  - Guarded `extra_claude_args` passthrough (`-- --effort ...`, `-- --chrome`, `-- --no-chrome`) against emitting duplicate flags.
+
+## [0.4.4] - 2026-12-20
+
+### Changed
+- **Skill best-practice polish & A/B eval verification (`skill-creator`)**: broadened `SKILL.md` frontmatter `description` for stronger trigger coverage across multi-agent/swarm planning, strong-vs-weak prompting, and model tiering; reframed rigid imperatives across `SKILL.md` and `references/team-topologies.md` to explain the underlying rationale ("explain the why"); added explicit "when to read" cues on all 3 reference links; verified with `quick_validate.py` and a 3-scenario A/B behavioral benchmark (`100%` pass rate vs `75%` on `v0.4.2`).
 
 ## [0.4.3] - 2026-12-20
 

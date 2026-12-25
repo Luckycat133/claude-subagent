@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shlex
+import subprocess
 import sys
 
 from . import __version__
@@ -13,7 +16,9 @@ from .configuration import (
     format_discovery_report,
     format_route_summary,
     format_setup_required_message,
+    get_claude_config_dir,
 )
+from .file_storage import _read_json_dict
 from .sessions import (
     VALID_SESSION_STATUSES,
     count_session_statuses,
@@ -37,6 +42,116 @@ def _parse_scenario_args(items: list, existing: dict | None = None) -> dict:
     return out
 
 
+def _normalize_setup_argv(argv: list) -> list:
+    """Allow `--claude-args '--no-chrome'` (single leading-dash flag) without requiring `=`."""
+    out = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--claude-args" and i + 1 < len(argv):
+            out.append(f"--claude-args={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _safe_claude_args(value) -> list:
+    return [x for x in value if isinstance(x, str) and x.strip()] if isinstance(value, (list, tuple)) else []
+
+
+def list_native_claude_agents(
+    cwd: str | None = None,
+    *,
+    include_all: bool = False,
+    claude_path: str | None = None,
+    timeout: int = 5,
+) -> dict:
+    """Query native `claude agents --json` safely, degrading cleanly on older CLIs or timeouts."""
+    from . import cli
+
+    resolved = claude_path if claude_path is not None else cli.find_claude()
+    if not resolved or not cli._is_executable_file(resolved):
+        return {"available": False, "agents": [], "error": "claude binary not found"}
+    cmd = [resolved, "agents", "--json"]
+    if include_all:
+        cmd.append("--all")
+    if cwd:
+        cmd.extend(["--cwd", cwd])
+    try:
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"available": False, "agents": [], "error": str(exc)}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return {"available": False, "agents": [], "error": err[0][:160] if err else f"exit {proc.returncode}"}
+    try:
+        data = json.loads(proc.stdout or "[]")
+    except ValueError as exc:
+        return {"available": False, "agents": [], "error": f"invalid JSON: {exc}"}
+    if not isinstance(data, list):
+        return {"available": False, "agents": [], "error": f"unexpected payload type: {type(data).__name__}"}
+    return {"available": True, "agents": [item for item in data if isinstance(item, dict)], "error": None}
+
+
+def _count_session_start_hooks(settings: dict) -> int:
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return 0
+    raw = hooks.get("SessionStart")
+    if isinstance(raw, list):
+        return len(raw)
+    if isinstance(raw, dict):
+        return len(raw)
+    return 1 if raw else 0
+
+
+def inspect_claude_startup(cwd: str | None = None) -> dict:
+    """Read-only summary of Claude Code startup hooks & enabled plugins that load on `-p` runs."""
+    candidates = [os.path.join(get_claude_config_dir(), "settings.json")]
+    if cwd and os.path.isdir(cwd):
+        candidates.append(os.path.join(cwd, ".claude", "settings.json"))
+        candidates.append(os.path.join(cwd, ".claude", "settings.local.json"))
+
+    seen_real: set[str] = set()
+    files: list[str] = []
+    session_start_hooks = 0
+    enabled_plugins: set[str] = set()
+    for path in candidates:
+        real = os.path.realpath(path)
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        data = _read_json_dict(path)
+        if not data:
+            continue
+        files.append(path)
+        session_start_hooks += _count_session_start_hooks(data)
+        plugins = data.get("enabledPlugins")
+        if isinstance(plugins, dict):
+            for name, enabled in plugins.items():
+                if enabled:
+                    enabled_plugins.add(str(name))
+        elif isinstance(plugins, list):
+            for name in plugins:
+                if isinstance(name, str) and name.strip():
+                    enabled_plugins.add(name.strip())
+
+    hint = None
+    if session_start_hooks > 0 or enabled_plugins:
+        hint = (
+            "Native Claude Code loads SessionStart hooks and enabled plugins on every `-p` run; "
+            "use `--bare` or `setup --claude-args` if you want lighter startup context for high-frequency jobs."
+        )
+    return {
+        "sessionStartHooks": session_start_hooks,
+        "enabledPlugins": len(enabled_plugins),
+        "files": files,
+        "hint": hint,
+    }
+
+
 def handle_setup(argv: list) -> int:
     from . import cli
 
@@ -54,11 +169,14 @@ def handle_setup(argv: list) -> int:
     parser.add_argument("--usage-policy", default=None, help="Free-form delegation/usage rules or reminders saved for agents")
     parser.add_argument("--scenario", action="append", default=None, help="Optional per-agent/scenario route override as name=provider:model (repeatable)")
     parser.add_argument("--note", default=None, help="Optional human note recorded in config")
-    parser.add_argument("--strict-mcp-default", dest="strict_mcp_default", action="store_true", default=None, help="Default to --strict-mcp-config for fast headless starts (default: true)")
-    parser.add_argument("--with-mcp-default", dest="strict_mcp_default", action="store_false", help="Default to loading global MCP servers on headless runs")
+    parser.add_argument(
+        "--claude-args",
+        default=None,
+        help="Optional persistent default flags appended to `claude` (shell-quoted string, e.g. '--no-chrome --strict-mcp-config'; pass '' to clear)",
+    )
     parser.add_argument("--replace", action="store_true", help="Replace existing configuration instead of merging partial flags")
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
     env_info = cli.discover_environment()
     if args.discover:
         print(cli._dump_json(env_info) if args.as_json else format_discovery_report(env_info))
@@ -66,7 +184,7 @@ def handle_setup(argv: list) -> int:
 
     write_vals = (
         args.backend, args.provider, args.model, args.delegation_mode, args.permission_mode,
-        args.usage_policy, args.scenario, args.note, args.strict_mcp_default,
+        args.usage_policy, args.scenario, args.note, args.claude_args,
     )
     if all(v is None for v in write_vals):
         if not sys.stdin.isatty():
@@ -91,6 +209,12 @@ def handle_setup(argv: list) -> int:
     existing_pol = existing.get("policies") or {}
     try:
         scenarios = _parse_scenario_args(args.scenario, existing=existing_pol.get("scenarioOverrides") or {})
+        if args.claude_args is None:
+            claude_args = [] if args.replace else _safe_claude_args(existing_pol.get("claudeArgs"))
+        elif args.claude_args == "":
+            claude_args = []
+        else:
+            claude_args = shlex.split(args.claude_args)
     except ValueError as e:
         return cli._print_cli_error(f"Error: {e}", as_json=args.as_json)
 
@@ -108,7 +232,7 @@ def handle_setup(argv: list) -> int:
         scenario_overrides=scenarios,
         permission_mode=args.permission_mode if args.permission_mode is not None else existing_pol.get("permissionMode", "bypassPermissions"),
         note=args.note if args.note is not None else existing_route.get("note"),
-        strict_mcp=args.strict_mcp_default if args.strict_mcp_default is not None else existing_pol.get("strictMcp", True),
+        claude_args=claude_args,
     )
     path = cli.save_config(cfg)
     if args.as_json:
@@ -124,7 +248,7 @@ def handle_config(argv: list) -> int:
 
     parser = argparse.ArgumentParser(prog="claude-subagent config", description="Inspect or reset persistent claude-subagent configuration.")
     parser.add_argument("action", choices=["show", "path", "reset"], help="Config action")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     if args.action == "path":
         print(cli.get_config_path())
@@ -149,7 +273,7 @@ def handle_models(argv: list) -> int:
         description="List saved default route, native Claude aliases, and configured crouter provider models.",
     )
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     env_info = cli.discover_environment()
     default_route = (env_info.get("config") or {}).get("defaultRoute")
@@ -192,7 +316,7 @@ def handle_doctor(argv: list) -> int:
     )
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     target_cwd = cli.normalize_workspace(args.cwd)
     env_info = cli.discover_environment()
@@ -209,6 +333,7 @@ def handle_doctor(argv: list) -> int:
 
     policies = (cfg or {}).get("policies") or {}
     default_route = (cfg or {}).get("defaultRoute") or {}
+    startup = inspect_claude_startup(target_cwd)
     if args.as_json:
         print(cli._dump_json({
             "ok": bool(env_info["claude"]["available"] and env_info["configured"]),
@@ -220,11 +345,12 @@ def handle_doctor(argv: list) -> int:
             "policies": {
                 "delegationMode": policies.get("delegationMode") if cfg else None,
                 "permissionMode": policies.get("permissionMode") if cfg else None,
-                "strictMcpDefault": policies.get("strictMcp", True) if cfg else True,
                 "usagePolicy": policies.get("usagePolicy") if cfg else None,
                 "scenarioOverrides": policies.get("scenarioOverrides", {}) if cfg else {},
+                "claudeArgs": _safe_claude_args(policies.get("claudeArgs")) if cfg else [],
             },
             "claude": env_info["claude"],
+            "claudeStartup": startup,
             "crouter": env_info["crouter"],
             "agents": env_info["agents"],
             "sessionsSummary": summary,
@@ -236,18 +362,25 @@ def handle_doctor(argv: list) -> int:
     if cfg:
         lines.append(
             f"- **Default Route**: {format_route_summary(default_route)} | "
-            f"`strictMcp={policies.get('strictMcp', True)}`, "
             f"`permissionMode={policies.get('permissionMode', 'bypassPermissions')}`, "
             f"`delegationMode={policies.get('delegationMode', 'proactive')}`"
         )
         if policies.get("usagePolicy"):
             lines.append(f"- **Usage Policy**: {policies['usagePolicy']}")
+        saved_claude_args = _safe_claude_args(policies.get("claudeArgs"))
+        if saved_claude_args:
+            lines.append(f"- **Claude Args**: `{' '.join(saved_claude_args)}`")
     else:
         lines.append("- **Next Step**: Run `claude-subagent setup --discover` and persist a default route.")
     lines.append(
         f"- **Workspace Sessions** (`{target_cwd}`): {summary['total']} total "
         f"(running: {summary['running']}, stale: {summary['staleRunning']}, interrupted: {summary['interrupted']})"
     )
+    if startup["sessionStartHooks"] or startup["enabledPlugins"]:
+        lines.append(
+            f"- **Claude Startup**: {startup['sessionStartHooks']} SessionStart hook(s), "
+            f"{startup['enabledPlugins']} enabled plugin(s) — {startup['hint']}"
+        )
     print("\n".join(lines))
     return 0
 
@@ -362,8 +495,9 @@ def handle_sessions(argv: list) -> int:
     parser.add_argument("--limit", type=_non_negative_int, default=None, help="Limit number of sessions displayed (>= 0)")
     parser.add_argument("--sort", default=None, choices=["id", "recent"], help="Sort sessions (id, recent)")
     parser.add_argument("--prune", action="store_true", help="Reconcile stale dead-PID running sessions before listing")
+    parser.add_argument("--native", action="store_true", help="Also query native `claude agents --json` sessions")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_setup_argv(argv))
 
     if args.status is not None:
         try:
@@ -388,20 +522,42 @@ def handle_sessions(argv: list) -> int:
     if args.action == "list":
         if args.prune:
             prune_stale_sessions(cwd=target_cwd, all_workspaces=args.show_all)
+        native_info = (
+            list_native_claude_agents(cwd=None if args.show_all else target_cwd, include_all=args.show_all)
+            if args.native
+            else None
+        )
         if args.as_json:
             sessions = (
                 cli.list_all_sessions(status=args.status, limit=args.limit, sort_by=args.sort or "recent")
                 if args.show_all
                 else cli.get_sessions_data(target_cwd, status=args.status, limit=args.limit, sort_by=args.sort)
             )
-            print(cli._dump_json({
+            payload = {
                 "cwd": None if args.show_all else target_cwd,
                 "all": args.show_all,
                 "registryPath": None if args.show_all else cli.get_registry_path(target_cwd),
                 "sessions": sessions,
-            }))
+            }
+            if native_info is not None:
+                payload["nativeAgents"] = native_info
+            print(cli._dump_json(payload))
         else:
             print(cli.get_sessions_text(target_cwd, show_all=args.show_all, status=args.status, limit=args.limit, sort_by=args.sort))
+            if native_info is not None:
+                print("\nNative Claude Code agents:")
+                if not native_info["available"]:
+                    print(f"  Unavailable ({native_info['error']})")
+                elif not native_info["agents"]:
+                    print("  None found.")
+                else:
+                    for item in native_info["agents"]:
+                        ident = item.get("id") or (f"pid:{item.get('pid')}" if item.get("pid") else "-")
+                        kind = item.get("kind") or "session"
+                        state = item.get("state") or item.get("status") or ("active" if kind == "interactive" else "unknown")
+                        name = item.get("name") or item.get("sessionId") or ""
+                        item_cwd = item.get("cwd") or ""
+                        print(f"  - [{ident}] ({kind}, {state}) {name}" + (f" | {item_cwd}" if item_cwd else ""))
         return 0
 
     dispatch = {
