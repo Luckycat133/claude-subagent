@@ -26,6 +26,7 @@ from .team_audit import (
     _expand_git_change_paths,  # noqa: F401
     _git_committed_files_since,  # noqa: F401
     _git_uncommitted_files,  # noqa: F401
+    _is_ephemeral_worktree_artifact,  # noqa: F401
     _match_path_rule,  # noqa: F401
     _resolve_member_changed_files,  # noqa: F401
     audit_team_contracts,

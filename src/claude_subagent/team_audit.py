@@ -17,7 +17,9 @@ def _normalize_posix_path(raw: str) -> str:
     norm = posixpath.normpath(text)
     if norm in (".", "/"):
         return ""
-    norm = norm.lstrip("./")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
     if trailing_slash and norm:
         return norm + "/"
     return norm
@@ -54,21 +56,47 @@ def _expand_git_change_paths(raw_path: str) -> list[str]:
     return out
 
 
-def _git_committed_files_since(worktree_dir: str, base_head: str | None) -> set[str]:
-    """Return repo-relative paths modified in commits `base_head..HEAD` with `--no-renames`."""
-    if not base_head:
-        return set()
+def _is_ephemeral_worktree_artifact(rel_path: str, repo_cwd: str | None = None) -> bool:
+    """Ignore Claude Code's internal `.claude/worktrees` container so sibling `-w` runs don't pollute audits."""
+    norm = _normalize_posix_path(rel_path).rstrip("/")
+    if not norm:
+        return True
+    if norm == ".claude/worktrees" or norm.startswith(".claude/worktrees/"):
+        return True
+    if norm == ".claude" and repo_cwd:
+        claude_dir = os.path.join(repo_cwd, ".claude")
+        if not os.path.isdir(claude_dir):
+            return True
+        try:
+            entries = {e for e in os.listdir(claude_dir) if e != ".DS_Store"}
+        except OSError:
+            return False
+        return entries <= {"worktrees"}
+    return False
+
+
+def _git_committed_files_since(
+    repo_dir: str,
+    base_head: str | None,
+    *,
+    ref: str = "HEAD",
+) -> set[str] | None:
+    """Return repo-relative paths modified in `base_head..ref` with `--no-renames`, or `None` on git error."""
+    if not base_head or not ref:
+        return None
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "-z", f"{base_head}..HEAD"],
-            cwd=worktree_dir,
+            ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "-z", f"{base_head}..{ref}"],
+            cwd=repo_dir,
             check=False,
             capture_output=True,
             timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
-        return set()
-    if proc.returncode != 0 or not proc.stdout:
+        return None
+    if proc.returncode != 0:
+        return None
+    if not proc.stdout:
         return set()
     raw = proc.stdout.decode("utf-8", errors="replace")
     return {item for item in raw.split("\0") if item}
@@ -114,16 +142,36 @@ def _git_uncommitted_files(worktree_dir: str) -> set[str] | None:
     return found
 
 
-def _resolve_member_changed_files(member: dict, base_head: str | None = None) -> list[str]:
-    """Resolve live changed files for a member, trusting git ground truth when worktree exists."""
+def _resolve_member_changed_files(
+    member: dict,
+    base_head: str | None = None,
+    repo_cwd: str | None = None,
+) -> list[str]:
+    """Resolve live changed files for a member across active worktrees, auto-pruned worktree branches, or recorded deltas."""
     wt = member.get("worktreePath")
     if wt and os.path.isdir(wt):
         uncommitted = _git_uncommitted_files(wt)
         if uncommitted is not None:
             found = set(uncommitted)
-            found.update(_git_committed_files_since(wt, base_head))
-            return sorted(found)
-    return sorted({p for raw in (member.get("changedFiles") or []) for p in _expand_git_change_paths(str(raw))})
+            committed = _git_committed_files_since(wt, base_head, ref="HEAD")
+            if committed:
+                found.update(committed)
+            return sorted(p for p in found if not _is_ephemeral_worktree_artifact(p, wt))
+
+    branch = member.get("worktreeBranch")
+    if branch and repo_cwd and os.path.isdir(repo_cwd):
+        committed = _git_committed_files_since(repo_cwd, base_head, ref=str(branch))
+        if committed is not None:
+            return sorted(p for p in committed if not _is_ephemeral_worktree_artifact(p, repo_cwd))
+
+    return sorted(
+        {
+            p
+            for raw in (member.get("changedFiles") or [])
+            for p in _expand_git_change_paths(str(raw))
+            if not _is_ephemeral_worktree_artifact(p, repo_cwd)
+        }
+    )
 
 
 def find_dirty_worktrees(members: dict, target_cwd: str) -> list[dict]:
@@ -144,6 +192,7 @@ def audit_team_contracts(team: dict) -> dict:
     """Evaluate protected shared files, per-member ownership, and cross-member overlaps."""
     protected = list(team.get("protectedPaths") or [])
     base_head = team.get("baseHead")
+    repo_cwd = team.get("cwd")
     members_report: dict[str, dict] = {}
     protected_violations: list[dict] = []
     ownership_violations: list[dict] = []
@@ -152,7 +201,7 @@ def audit_team_contracts(team: dict) -> dict:
     for name, member in (team.get("members") or {}).items():
         if not isinstance(member, dict):
             continue
-        files = _resolve_member_changed_files(member, base_head=base_head)
+        files = _resolve_member_changed_files(member, base_head=base_head, repo_cwd=repo_cwd)
         owns = list(member.get("owns") or [])
         members_report[name] = {
             "status": member.get("status"),

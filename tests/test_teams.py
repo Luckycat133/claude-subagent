@@ -493,10 +493,74 @@ class TestTeamsControlPlane(unittest.TestCase):
         self.assertEqual(rc_chk2, 0)
         self.assertEqual(json.loads(out_chk2)["members"]["w1"]["changedFiles"], [])
 
-        # 8. Case-sensitive and path-scoped glob matching
+        # 8. Case-sensitive, dotfile-exact, and path-scoped glob matching
         self.assertTrue(teams._match_path_rule("src/app.py", "src/*.py"))
         self.assertFalse(teams._match_path_rule("src/App.PY", "src/*.py"))
         self.assertFalse(teams._match_path_rule("a/b/app.py", "b/app.py"))
+        self.assertTrue(teams._match_path_rule(".env", ".env"))
+        self.assertFalse(teams._match_path_rule("env", ".env"))
+
+    def test_pruned_worktree_branch_still_audited_and_claude_worktree_noise_ignored(self):
+        self._init_git_repo(self.repo)
+        with open(os.path.join(self.repo, "pyproject.toml"), "w", encoding="utf-8") as f:
+            f.write("[project]\nname='demo'\n")
+        subprocess.run(["git", "add", "pyproject.toml"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add pyproject"], cwd=self.repo, check=True)
+
+        _run_team_cmd(["init", "pruned", "-C", self.repo, "--protect", "pyproject.toml", "--json"])
+        tdir = teams.get_team_dir(self.repo, "pruned")
+
+        # Create worktree, commit protected edit, then remove worktree dir (simulating Claude Code auto-prune on exit)
+        wt = os.path.join(self.repo, ".claude", "worktrees", "wt-auto")
+        os.makedirs(os.path.dirname(wt), exist_ok=True)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-wt-auto", wt, "HEAD"], cwd=self.repo, check=True)
+        with open(os.path.join(wt, "pyproject.toml"), "w", encoding="utf-8") as f:
+            f.write("[project]\nname='hijacked'\n")
+        subprocess.run(["git", "add", "pyproject.toml"], cwd=wt, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "touch protected"], cwd=wt, check=True)
+        subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=self.repo, check=True)
+        self.assertFalse(os.path.isdir(wt))
+
+        # Persist completion for both auto-pruned writer and concurrent readonly scout polluted with `.claude/`
+        teams._update_team(tdir, lambda d: d["members"].update({
+            "writer": {"name": "writer", "status": "running", "runToken": "tw", "owns": ["src/"], "changedFiles": []},
+            "scout": {"name": "scout", "status": "running", "runToken": "ts", "owns": [], "changedFiles": []},
+        }))
+        w_rec = teams._persist_member_completion(
+            tdir, "writer", exit_code=0,
+            fields={"ok": True, "sessionId": 1, "worktreePath": wt, "worktreeBranch": "worktree-wt-auto", "changedFiles": []},
+            run_token="tw",
+        )
+        s_rec = teams._persist_member_completion(
+            tdir, "scout", exit_code=0,
+            fields={"ok": True, "sessionId": 2, "changedFiles": [".claude/", ".claude/worktrees/wt-auto"]},
+            run_token="ts",
+        )
+        self.assertEqual(w_rec["changedFiles"], ["pyproject.toml"])
+        self.assertEqual(s_rec["changedFiles"], [])
+
+        rc_chk, out_chk, _ = _run_team_cmd(["check", "pruned", "-C", self.repo, "--json"])
+        self.assertEqual(rc_chk, 1)
+        rep = json.loads(out_chk)
+        self.assertEqual(rep["members"]["writer"]["changedFiles"], ["pyproject.toml"])
+        self.assertEqual(rep["members"]["scout"]["changedFiles"], [])
+        self.assertTrue(any(v["member"] == "writer" and v["path"] == "pyproject.toml" for v in rep["protectedViolations"]))
+
+        # Intentional edit to .claude/settings.json must NOT be filtered out
+        os.makedirs(os.path.join(self.repo, ".claude"), exist_ok=True)
+        with open(os.path.join(self.repo, ".claude", "settings.json"), "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        self.assertFalse(teams._is_ephemeral_worktree_artifact(".claude/settings.json", self.repo))
+        self.assertFalse(teams._is_ephemeral_worktree_artifact(".claude/", self.repo))
+
+        # Named worktree detection must NOT hijack a concurrent sibling worktree when own worktree was pruned
+        from claude_subagent.git_inspection import detect_worktree_info
+
+        wt_sibling = os.path.join(self.td, "wt-sibling")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-wt-sibling", wt_sibling, "HEAD"], cwd=self.repo, check=True)
+        det_path, det_branch = detect_worktree_info(self.repo, "wt-auto", pre_worktrees=[{"path": os.path.abspath(self.repo)}])
+        self.assertIsNone(det_path)
+        self.assertEqual(det_branch, "worktree-wt-auto")
 
 
 if __name__ == "__main__":

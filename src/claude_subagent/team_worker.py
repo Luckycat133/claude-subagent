@@ -16,7 +16,11 @@ from .process_control import (
     _pgid_alive,
     _terminate_pid_group,
 )
-from .team_audit import _expand_git_change_paths
+from .team_audit import (
+    _expand_git_change_paths,
+    _is_ephemeral_worktree_artifact,
+    _resolve_member_changed_files,
+)
 from .team_store import _teams_root_dir, _update_team, _utc_now, post_board_message
 
 _MAX_PERSISTED_REPORT_CHARS = 8000
@@ -128,10 +132,25 @@ def _persist_member_completion(
             cur["model"] = fields["model"]
         if fields.get("provider"):
             cur["provider"] = fields["provider"]
+        repo_cwd = data.get("cwd")
         if fields.get("changedFiles") is not None:
-            prior = [p for raw in (cur.get("changedFiles") or []) for p in _expand_git_change_paths(str(raw))]
-            current = [p for raw in fields["changedFiles"] for p in _expand_git_change_paths(str(raw))]
+            prior = [
+                p
+                for raw in (cur.get("changedFiles") or [])
+                for p in _expand_git_change_paths(str(raw))
+                if not _is_ephemeral_worktree_artifact(p, repo_cwd)
+            ]
+            current = [
+                p
+                for raw in fields["changedFiles"]
+                for p in _expand_git_change_paths(str(raw))
+                if not _is_ephemeral_worktree_artifact(p, repo_cwd)
+            ]
             cur["changedFiles"] = sorted(set(prior) | set(current))
+        if cur.get("worktreePath") or cur.get("worktreeBranch"):
+            cur["changedFiles"] = _resolve_member_changed_files(
+                cur, base_head=data.get("baseHead"), repo_cwd=repo_cwd
+            )
         report_text = str(fields.get("result") or "").strip()
         cur["lastReport"] = report_text[:_MAX_PERSISTED_REPORT_CHARS] if report_text else None
         if error_note:

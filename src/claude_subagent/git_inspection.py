@@ -72,6 +72,15 @@ def list_git_worktrees(target_dir: str) -> list:
         return []
 
 
+def _git_branch_exists(target_dir: str, branch: str) -> bool:
+    if not branch:
+        return False
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc = _run_git(target_dir, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        return proc.returncode == 0
+    return False
+
+
 def _detect_worktree_with_list(target_cwd: str, worktree_arg, pre_worktrees: list, payload: dict | None = None) -> tuple:
     """Locate active worktree `(path, branch, post_worktrees)` created/used by `claude --worktree`."""
     if not worktree_arg:
@@ -89,17 +98,22 @@ def _detect_worktree_with_list(target_cwd: str, worktree_arg, pre_worktrees: lis
                 return abs_val, branch, post_worktrees
 
     added = [w for w in post_worktrees if w["path"] not in pre_paths]
-    if len(added) == 1:
-        return added[0]["path"], added[0].get("branch"), post_worktrees
 
     if isinstance(worktree_arg, str) and worktree_arg.strip().lower() not in ("true", "1"):
         name = worktree_arg.strip()
-        candidates = added or post_worktrees
-        for w in candidates:
-            base = os.path.basename(w["path"])
-            branch = w.get("branch") or ""
-            if base == name or branch == name or branch.endswith(f"/{name}") or branch == f"worktree-{name}":
-                return w["path"], branch, post_worktrees
+        for pool in (added, post_worktrees):
+            for w in pool:
+                base = os.path.basename(w["path"])
+                branch = w.get("branch") or ""
+                if base == name or branch == name or branch.endswith(f"/{name}") or branch == f"worktree-{name}":
+                    return w["path"], branch, post_worktrees
+        for cand_branch in (f"worktree-{name}", name):
+            if _git_branch_exists(target_cwd, cand_branch):
+                return None, cand_branch, post_worktrees
+        return None, None, post_worktrees
+
+    if len(added) == 1:
+        return added[0]["path"], added[0].get("branch"), post_worktrees
 
     if added:
         return added[-1]["path"], added[-1].get("branch"), post_worktrees
