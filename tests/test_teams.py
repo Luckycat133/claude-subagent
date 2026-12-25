@@ -131,10 +131,12 @@ class TestTeamsControlPlane(unittest.TestCase):
             return 0, fake_env
 
         with mock.patch.object(cs, "execute_subagent", side_effect=_fake_exec):
+            schema_str = '{"type":"object","properties":{"ok":{"type":"boolean"}}}'
             rc_dry, out_dry, _ = _run_team_cmd([
-                "spawn", "dev", "backend", "Refactor parser", "--owns", "src/parser.py", "-C", self.repo, "--dry-run", "--json"
+                "spawn", "dev", "backend", "Refactor parser", "--owns", "src/parser.py", "--json-schema", schema_str, "-C", self.repo, "--dry-run", "--json"
             ])
             self.assertEqual(rc_dry, 0)
+            self.assertEqual(captured["json_schema"], schema_str)
             self.assertIn("Protected shared files", captured["append_system_prompt"])
             self.assertIn("Owned write scope: src/parser.py", captured["append_system_prompt"])
             self.assertTrue(json.loads(out_dry)["ok"])

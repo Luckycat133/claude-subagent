@@ -5,7 +5,7 @@ description: Orchestrate headless Claude Code as a single subagent, a native mul
 
 # Claude Code Orchestration & Delegation
 
-Start with `claude-subagent doctor --json` and `claude-subagent models` so your plan matches the user's real configured route, providers, and `policies.usagePolicy`.
+Start with `claude-subagent doctor --json` and `claude-subagent models` so your plan matches the user's real configured route, providers, `policies.usagePolicy`, and `claudeStartup` (`SessionStart` hooks and enabled plugins loaded on `-p` runs).
 
 ## Choose the lightest execution mode that fits
 Subagents trade 5–15× token spend and coordination latency for clean context, parallelism, and independent verification. Decide dynamically rather than forcing one mode:

@@ -59,7 +59,7 @@ claude-subagent rm 1 -C /path/to/repo
 ## 2. Health Check, Discovery & Setup
 
 ```bash
-# Read-only health check (config, binaries, route, and target workspace sessions):
+# Read-only health check (config, binaries, routes, `claudeStartup` SessionStart hooks/plugins, and workspace sessions):
 claude-subagent doctor --json -C /path/to/repo
 
 # Inspect available Claude CLI, optional crouter providers/models & local agents:

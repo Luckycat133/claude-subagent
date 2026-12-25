@@ -31,7 +31,7 @@ What makes parallel agents actually ship clean code is rarely the spawner—it i
 2. **Evidence over prose**:
    - Ask workers for exact `file:line` references, diff stats, and the exact verification command + raw exit status rather than reassuring summaries.
 3. **Serial rebase & verify integration**:
-   - Run `claude-subagent team check <team> -C <repo>` before merging to catch ownership drift, protected-file edits, or cross-member overlaps.
+   - Run `claude-subagent team check <team> -C <repo>` before merging to catch ownership drift, protected-file edits, or cross-member overlaps, and read each member's actual `worktreeBranch` / `worktreePath` from `team status` (native Claude Code `-w <name>` typically creates branch `worktree-<name>`).
    - Integrate one worktree branch at a time, re-running combined tests after each merge so any regression points immediately to one slice instead of a three-way tangle.
 4. **Independent unanchored review**:
    - Give a fresh `--readonly` / `--role review` worker the requirement, diff, and specific risk questions—without the author's self-assessment—so it forms an independent verdict.

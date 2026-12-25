@@ -500,6 +500,7 @@ def _cmd_spawn(argv: list) -> int:
     parser.add_argument("--effort", default=None, choices=list(EFFORT_LEVELS), help="Reasoning effort level")
     parser.add_argument("--agent", default=None, help="Specific Claude Code agent definition")
     parser.add_argument("--agents", default=None, help="JSON object or file defining nested Claude Code subagents")
+    parser.add_argument("--json-schema", default=None, help="JSON Schema string or path to a schema file for structured output")
     parser.add_argument("--bg", "--background", dest="background", action="store_true", help="Spawn asynchronously in background and return immediately")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved spawn plan without executing")
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress stderr progress lines")
@@ -545,6 +546,7 @@ def _cmd_spawn(argv: list) -> int:
         "effort": args.effort,
         "agent": args.agent,
         "agents": args.agents,
+        "json_schema": args.json_schema,
         "role": preset_role,
         "readonly": args.readonly,
         "title": f"{team_slug}/{member_slug}",
