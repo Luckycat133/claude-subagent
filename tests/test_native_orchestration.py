@@ -57,6 +57,8 @@ class TestNativeOrchestration(unittest.TestCase):
         )
         self.assertIn("--agents", cmd_raw)
         self.assertNotIn("--forward-subagent-text", cmd_raw)
+        self.assertNotIn("--verbose", cmd_raw)
+        self.assertNotIn("--include-partial-messages", cmd_raw)
 
     def test_dry_run_exposes_agents_and_forward_flag(self):
         with tempfile.TemporaryDirectory() as td:
@@ -138,6 +140,25 @@ class TestNativeOrchestration(unittest.TestCase):
         act3 = tracker.consume_line(task_ev)
         self.assertEqual(tracker.turns, 2)
         self.assertEqual(act3, "Tool `Task`: Explore: Map auth flow")
+
+        # Empty message/description fields must not raise IndexError
+        root_init = json.dumps({"type": "system", "subtype": "init", "session_id": "root-sess-1", "model": "claude-sonnet-4-6"})
+        tracker.consume_line(root_init)
+        send_only_to = json.dumps({
+            "type": "assistant",
+            "session_id": "root-sess-1",
+            "message": {"model": "claude-sonnet-4-6", "content": [{"type": "tool_use", "name": "SendMessage", "input": {"to": "reviewer"}}]},
+        })
+        task_only_type = json.dumps({
+            "type": "assistant",
+            "parent_tool_use_id": "toolu_999",
+            "session_id": "child-sess-999",
+            "message": {"model": "claude-haiku-4-5", "content": [{"type": "tool_use", "name": "Task", "input": {"subagent_type": "Explore"}}]},
+        })
+        self.assertEqual(tracker.consume_line(send_only_to), "Tool `SendMessage`: to reviewer")
+        self.assertEqual(tracker.consume_line(task_only_type), "[subagent] Tool `Task`: Explore")
+        # Nested child session_id must NOT overwrite established root session_id
+        self.assertEqual(tracker.session_id, "root-sess-1")
 
     def test_list_native_claude_agents_success_and_degradation(self):
         fake_agents = [{"id": "abc123", "kind": "background", "state": "running", "name": "worker-1", "cwd": "/tmp"}]

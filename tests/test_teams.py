@@ -152,10 +152,13 @@ class TestTeamsControlPlane(unittest.TestCase):
             self.assertEqual(sp["result"], "Done refactoring parser.")
             self.assertEqual(sp["member"]["lastReport"], "Done refactoring parser.")
 
-            # Send resumes bound session #1 and prints clean report in plain-text mode too
+            # Send resumes bound session #1, re-injects team context, and prints clean report in plain-text mode
+            captured.clear()
             rc_send, out_send, _ = _run_team_cmd(["send", "dev", "backend", "Add edge test", "-C", self.repo])
             self.assertEqual(rc_send, 0)
             self.assertEqual(captured["resume"], "1")
+            self.assertIn("Owned write scope: src/parser.py", captured["append_system_prompt"])
+            self.assertIn("Protected shared files", captured["append_system_prompt"])
             self.assertEqual(out_send.strip(), "Done refactoring parser.")
 
     def test_spawn_background_and_wait_and_stop(self):
@@ -397,7 +400,9 @@ class TestTeamsControlPlane(unittest.TestCase):
         self.assertEqual(m1["lastReport"], "Fresh non-worktree run.")
 
         # _cmd_worker writes final output to stdout (for log capture) and persists lastReport
-        spec_path = os.path.join(self.td, "worker_spec.json")
+        runs_dir = os.path.join(tdir, "runs")
+        os.makedirs(runs_dir, exist_ok=True)
+        spec_path = os.path.join(runs_dir, "worker_spec.json")
         with open(spec_path, "w", encoding="utf-8") as f:
             json.dump({
                 "teamDir": tdir,
@@ -410,6 +415,88 @@ class TestTeamsControlPlane(unittest.TestCase):
         self.assertEqual(rc_w, 0)
         self.assertIn("Fresh non-worktree run.", out_w)
         self.assertFalse(os.path.exists(spec_path))
+
+    def test_security_worker_spec_containment_and_stale_token_and_wait_stop_and_nested_untracked(self):
+        self._init_git_repo(self.repo)
+        _run_team_cmd(["init", "sec", "-C", self.repo, "--protect", "*.lock", "--json"])
+        tdir = teams.get_team_dir(self.repo, "sec")
+
+        # 1. team _worker must refuse outside paths and symlinks WITHOUT unlinking them
+        outside_file = os.path.join(self.td, "precious.json")
+        with open(outside_file, "w", encoding="utf-8") as f:
+            json.dump({"teamDir": tdir, "member": "w1", "execKwargs": {"prompt": "x", "cwd": self.repo}}, f)
+        rc_out, _, _ = _run_team_cmd(["_worker", outside_file])
+        self.assertEqual(rc_out, 2)
+        self.assertTrue(os.path.isfile(outside_file))
+
+        runs_dir = os.path.join(tdir, "runs")
+        os.makedirs(runs_dir, exist_ok=True)
+        link_path = os.path.join(runs_dir, "evil.json")
+        os.symlink(outside_file, link_path)
+        rc_link, _, _ = _run_team_cmd(["_worker", link_path])
+        self.assertEqual(rc_link, 2)
+        self.assertTrue(os.path.islink(link_path))
+        self.assertTrue(os.path.isfile(outside_file))
+
+        # 2. Stale runToken completion (and replaced-team ghost worker) must be ignored
+        teams._update_team(tdir, lambda d: d["members"].update({
+            "w1": {"name": "w1", "status": "running", "runToken": "tok-new", "workerPid": os.getpid(), "changedFiles": []},
+        }))
+        res_stale = teams._persist_member_completion(
+            tdir, "w1", exit_code=1, fields={"ok": False}, run_token="tok-old"
+        )
+        self.assertIsNone(res_stale)
+        self.assertEqual(teams._load_team(self.repo, "sec")[1]["members"]["w1"]["status"], "running")
+
+        # 3. team init --replace refuses while a member has a live PID
+        rc_rep_busy, out_rep_busy, _ = _run_team_cmd(["init", "sec", "--replace", "-C", self.repo, "--json"])
+        self.assertEqual(rc_rep_busy, 1)
+        self.assertIn("still running", json.loads(out_rep_busy)["error"])
+
+        # 4. team wait --timeout returns exit code 1 while member is running
+        rc_to, out_to, _ = _run_team_cmd(["wait", "sec", "--timeout", "0.06", "--poll-interval", "0.05", "-C", self.repo, "--json"])
+        self.assertEqual(rc_to, 1)
+        self.assertEqual(json.loads(out_to)["reason"], "timeout")
+
+        # 5. team stop terminates running member PID group and updates status to stopped
+        with mock.patch("claude_subagent.team_worker._is_pid_alive", return_value=True), \
+             mock.patch("claude_subagent.team_worker._terminate_pid_group", return_value=True) as mock_term:
+            rc_stop, out_stop, _ = _run_team_cmd(["stop", "sec", "w1", "-C", self.repo, "--json"])
+        self.assertEqual(rc_stop, 0)
+        mock_term.assert_called_once_with(os.getpid())
+        stop_rep = json.loads(out_stop)["stopped"][0]
+        self.assertTrue(stop_rep["wasRunning"])
+        self.assertEqual(stop_rep["status"], "stopped")
+
+        # 6. After --replace on idle team, orphaned worker completion with old token cannot resurrect ghost member
+        rc_rep_ok, _, _ = _run_team_cmd(["init", "sec", "--replace", "-C", self.repo, "--protect", "*.lock", "--json"])
+        self.assertEqual(rc_rep_ok, 0)
+        self.assertIsNone(teams._persist_member_completion(tdir, "w1", exit_code=0, fields={"ok": True}, run_token="tok-new"))
+        self.assertEqual(teams._load_team(self.repo, "sec")[1]["members"], {})
+
+        # 7. Nested untracked file inside new dir caught by -uall -z, and reverting clears phantom violation
+        wt = os.path.join(self.td, "wt-nested")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "wt-nested", wt, "HEAD"], cwd=self.repo, check=True)
+        os.makedirs(os.path.join(wt, "newpkg"), exist_ok=True)
+        lock_file = os.path.join(wt, "newpkg", "poetry.lock")
+        with open(lock_file, "w", encoding="utf-8") as f:
+            f.write("locked\n")
+        teams._update_team(tdir, lambda d: d["members"].update({
+            "w1": {"name": "w1", "status": "done", "owns": ["src/"], "worktreePath": wt, "changedFiles": ["newpkg/poetry.lock"]},
+        }))
+        rc_chk1, out_chk1, _ = _run_team_cmd(["check", "sec", "-C", self.repo, "--json"])
+        self.assertEqual(rc_chk1, 1)
+        self.assertIn("newpkg/poetry.lock", json.loads(out_chk1)["members"]["w1"]["changedFiles"])
+        # Now remove the untracked file: live git truth is clean -> must NOT report stale changedFiles!
+        os.unlink(lock_file)
+        rc_chk2, out_chk2, _ = _run_team_cmd(["check", "sec", "-C", self.repo, "--json"])
+        self.assertEqual(rc_chk2, 0)
+        self.assertEqual(json.loads(out_chk2)["members"]["w1"]["changedFiles"], [])
+
+        # 8. Case-sensitive and path-scoped glob matching
+        self.assertTrue(teams._match_path_rule("src/app.py", "src/*.py"))
+        self.assertFalse(teams._match_path_rule("src/App.PY", "src/*.py"))
+        self.assertFalse(teams._match_path_rule("a/b/app.py", "b/app.py"))
 
 
 if __name__ == "__main__":

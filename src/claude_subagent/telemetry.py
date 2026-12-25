@@ -37,6 +37,12 @@ _ORCHESTRATION_TOOLS = {
 }
 
 
+def _first_line(value, max_len: int) -> str:
+    """Return the first stripped line of `value` truncated to `max_len`, safely handling empty text."""
+    lines = str(value or "").splitlines()
+    return lines[0][:max_len].strip() if lines else ""
+
+
 def _extract_activity_from_assistant_message(msg: dict) -> tuple:
     """Return (model_or_none, activity_or_none, text_or_none) from a Claude assistant message."""
     if not isinstance(msg, dict):
@@ -57,7 +63,7 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                 if isinstance(tinp, dict):
                     if tname == "SendMessage":
                         recipient = str(tinp.get("recipient") or tinp.get("to") or "").strip()
-                        preview = str(tinp.get("content") or tinp.get("message") or tinp.get("text") or "").splitlines()[0][:80].strip()
+                        preview = _first_line(tinp.get("content") or tinp.get("message") or tinp.get("text"), 80)
                         if recipient and preview:
                             hint = f"to {recipient}: {preview}"
                         elif recipient:
@@ -66,7 +72,7 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                             hint = preview
                     elif tname in ("Task", "Agent"):
                         subagent_type = str(tinp.get("subagent_type") or tinp.get("name") or "").strip()
-                        desc = str(tinp.get("description") or tinp.get("prompt") or "").splitlines()[0][:100].strip()
+                        desc = _first_line(tinp.get("description") or tinp.get("prompt"), 100)
                         if subagent_type and desc:
                             hint = f"{subagent_type}: {desc}"[:120]
                         elif subagent_type or desc:
@@ -74,17 +80,17 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                     elif tname in _ORCHESTRATION_TOOLS:
                         for key in ("name", "description", "reason", "command", "cron", "prompt", "query"):
                             if tinp.get(key):
-                                hint = str(tinp[key]).splitlines()[0][:120]
+                                hint = _first_line(tinp[key], 120)
                                 break
                     else:
                         subagent_type = str(tinp.get("subagent_type") or "").strip()
                         if subagent_type:
                             desc = str(tinp.get("description") or "").strip()
-                            hint = (f"{subagent_type}: {desc}" if desc else subagent_type).splitlines()[0][:120]
+                            hint = _first_line(f"{subagent_type}: {desc}" if desc else subagent_type, 120)
                         else:
                             for key in ("command", "file_path", "path", "pattern", "query", "skill", "url", "description"):
                                 if tinp.get(key):
-                                    hint = str(tinp[key]).splitlines()[0][:120]
+                                    hint = _first_line(tinp[key], 120)
                                     break
                 activity = f"Tool `{tname}`" + (f": {hint}" if hint else "")
                 break
@@ -113,7 +119,7 @@ class StreamStateTracker:
         ev = parse_stream_event(line)
         if not ev:
             return None
-        if ev.get("session_id"):
+        if ev.get("session_id") and (not ev.get("parent_tool_use_id") or not self.session_id):
             self.session_id = ev.get("session_id")
         etype = ev.get("type")
         if etype == "system" and ev.get("subtype") == "init":

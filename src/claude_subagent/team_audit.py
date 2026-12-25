@@ -1,0 +1,185 @@
+"""Integration contract auditing and lightweight git worktree inspection for teams."""
+from __future__ import annotations
+
+import fnmatch
+import os
+import posixpath
+import subprocess
+
+from .file_storage import normalize_workspace
+
+
+def _normalize_posix_path(raw: str) -> str:
+    text = str(raw or "").replace("\\", "/").strip()
+    if not text:
+        return ""
+    trailing_slash = text.endswith("/")
+    norm = posixpath.normpath(text)
+    if norm in (".", "/"):
+        return ""
+    norm = norm.lstrip("./")
+    if trailing_slash and norm:
+        return norm + "/"
+    return norm
+
+
+def _match_path_rule(rel_path: str, pattern: str) -> bool:
+    """Match a repo-relative POSIX path against a glob, exact file, or directory prefix."""
+    norm_path = _normalize_posix_path(rel_path).rstrip("/")
+    norm_pat = _normalize_posix_path(pattern)
+    if not norm_path or not norm_pat:
+        return False
+    if norm_pat.endswith("/"):
+        return norm_path.startswith(norm_pat)
+    if any(ch in norm_pat for ch in ("*", "?", "[")):
+        if "/" in norm_pat:
+            return fnmatch.fnmatchcase(norm_path, norm_pat)
+        return fnmatch.fnmatchcase(norm_path, norm_pat) or fnmatch.fnmatchcase(posixpath.basename(norm_path), norm_pat)
+    return norm_path == norm_pat or norm_path.startswith(norm_pat + "/")
+
+
+def _expand_git_change_paths(raw_path: str) -> list[str]:
+    """Expand git path strings (including text-mode staged renames `old -> new`) into clean paths."""
+    text = str(raw_path or "").strip()
+    if not text:
+        return []
+    parts = text.split(" -> ", 1) if " -> " in text else [text]
+    out: list[str] = []
+    for part in parts:
+        cleaned = part.strip()
+        if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+            cleaned = cleaned[1:-1]
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
+def _git_committed_files_since(worktree_dir: str, base_head: str | None) -> set[str]:
+    """Return repo-relative paths modified in commits `base_head..HEAD` with `--no-renames`."""
+    if not base_head:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "-z", f"{base_head}..HEAD"],
+            cwd=worktree_dir,
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode != 0 or not proc.stdout:
+        return set()
+    raw = proc.stdout.decode("utf-8", errors="replace")
+    return {item for item in raw.split("\0") if item}
+
+
+def _git_uncommitted_files(worktree_dir: str) -> set[str] | None:
+    """Return uncommitted/untracked files using fast `git status --porcelain -uall -z`.
+
+    Returns `None` if `worktree_dir` is not a readable git work tree.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+            cwd=worktree_dir,
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    if not proc.stdout:
+        return set()
+
+    tokens = proc.stdout.decode("utf-8", errors="replace").split("\0")
+    found: set[str] = set()
+    idx = 0
+    while idx < len(tokens):
+        entry = tokens[idx]
+        idx += 1
+        if not entry or len(entry) < 4:
+            continue
+        status_xy = entry[:2]
+        path = entry[3:]
+        if path:
+            found.add(path)
+        if ("R" in status_xy or "C" in status_xy) and idx < len(tokens):
+            orig_path = tokens[idx]
+            idx += 1
+            if orig_path:
+                found.add(orig_path)
+    return found
+
+
+def _resolve_member_changed_files(member: dict, base_head: str | None = None) -> list[str]:
+    """Resolve live changed files for a member, trusting git ground truth when worktree exists."""
+    wt = member.get("worktreePath")
+    if wt and os.path.isdir(wt):
+        uncommitted = _git_uncommitted_files(wt)
+        if uncommitted is not None:
+            found = set(uncommitted)
+            found.update(_git_committed_files_since(wt, base_head))
+            return sorted(found)
+    return sorted({p for raw in (member.get("changedFiles") or []) for p in _expand_git_change_paths(str(raw))})
+
+
+def find_dirty_worktrees(members: dict, target_cwd: str) -> list[dict]:
+    """Return list of member worktrees (distinct from `target_cwd`) with uncommitted files."""
+    dirty: list[dict] = []
+    for name, member in (members or {}).items():
+        if not isinstance(member, dict):
+            continue
+        wt = member.get("worktreePath")
+        if wt and os.path.isdir(wt) and normalize_workspace(wt) != target_cwd:
+            uncommitted = _git_uncommitted_files(wt)
+            if uncommitted:
+                dirty.append({"member": name, "worktreePath": wt, "dirtyFiles": len(uncommitted)})
+    return dirty
+
+
+def audit_team_contracts(team: dict) -> dict:
+    """Evaluate protected shared files, per-member ownership, and cross-member overlaps."""
+    protected = list(team.get("protectedPaths") or [])
+    base_head = team.get("baseHead")
+    members_report: dict[str, dict] = {}
+    protected_violations: list[dict] = []
+    ownership_violations: list[dict] = []
+    file_writers: dict[str, list[str]] = {}
+
+    for name, member in (team.get("members") or {}).items():
+        if not isinstance(member, dict):
+            continue
+        files = _resolve_member_changed_files(member, base_head=base_head)
+        owns = list(member.get("owns") or [])
+        members_report[name] = {
+            "status": member.get("status"),
+            "owns": owns,
+            "worktreePath": member.get("worktreePath"),
+            "changedFiles": files,
+        }
+        for path in files:
+            file_writers.setdefault(path, []).append(name)
+            for pat in protected:
+                if _match_path_rule(path, pat):
+                    protected_violations.append({"member": name, "path": path, "rule": pat})
+                    break
+            if owns and not any(_match_path_rule(path, pat) for pat in owns):
+                ownership_violations.append({"member": name, "path": path, "owns": owns})
+
+    overlaps = [
+        {"path": path, "members": sorted(writers)}
+        for path, writers in sorted(file_writers.items())
+        if len(writers) > 1
+    ]
+    ok = not (protected_violations or ownership_violations or overlaps)
+    return {
+        "ok": ok,
+        "protectedPaths": protected,
+        "members": members_report,
+        "protectedViolations": protected_violations,
+        "ownershipViolations": ownership_violations,
+        "overlaps": overlaps,
+    }
