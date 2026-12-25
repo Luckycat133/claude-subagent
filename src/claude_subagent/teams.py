@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 
+from . import terminal_ui as tui
 from .configuration import EFFORT_LEVELS
 from .file_storage import (
     _file_lock,
@@ -33,6 +34,7 @@ from .team_audit import (
     cleanup_clean_worktrees,
     find_dirty_worktrees,
 )
+from .team_merge import collect_team_diffs, merge_team_members
 from .team_store import (
     _board_path,  # noqa: F401
     _is_member_pid_live,
@@ -214,9 +216,11 @@ def _cmd_list(argv: list) -> int:
         print(f"No {'recorded' if args.show_all else 'active'} teams found for: {target_cwd}")
         return 0
     print(f"Teams for {target_cwd}:")
+    color_on = tui.use_color()
     for item in teams_list:
         goal_part = f" — {item['goal']}" if item["goal"] else ""
-        print(f"  - {item['name']} [{item['status']}] members={item['memberCount']} (running={item['runningCount']}) board=#{item['boardHead']}{goal_part}")
+        status_txt = tui.ok(item["status"], enabled=color_on) if item["status"] == "active" else tui.dim(item["status"], enabled=color_on)
+        print(f"  - {tui.bold(item['name'], enabled=color_on)} [{status_txt}] members={item['memberCount']} (running={item['runningCount']}) board=#{item['boardHead']}{goal_part}")
     return 0
 
 
@@ -253,6 +257,8 @@ def _cmd_spawn(argv: list) -> int:
 
     brief = args.prompt or (" ".join(args.prompt_parts) if args.prompt_parts else None)
     eff_worktree = args.worktree
+    if eff_worktree is True:
+        eff_worktree = f"{team_slug}-{member_slug}"
     if not brief and isinstance(eff_worktree, str) and (" " in eff_worktree or "\n" in eff_worktree or len(eff_worktree) > 40):
         brief, eff_worktree = eff_worktree, True
     if not brief and sys.stdin is not None and not sys.stdin.isatty():
@@ -518,8 +524,11 @@ def _cmd_status(argv: list) -> int:
         print(cli._dump_json({"ok": True, "team": team, "boardHead": head_seq, "recentBoard": recent_msgs}))
         return 0
 
+    color_on = tui.use_color()
+    status_str = str(team.get("status") or "")
+    status_fmt = tui.ok(status_str, enabled=color_on) if status_str == "active" else tui.dim(status_str, enabled=color_on)
     lines = [
-        f"### Team `{team['name']}` [{team['status']}]",
+        f"### Team `{tui.bold(team['name'], enabled=color_on)}` [{status_fmt}]",
         f"- **Workspace**: `{team['cwd']}` | **Base HEAD**: `{(team.get('baseHead') or '-')[:12]}` | **Board**: #{head_seq}",
     ]
     if team.get("goal"):
@@ -539,9 +548,19 @@ def _cmd_status(argv: list) -> int:
             model = m.get("model") or "default"
             preview = _preview_report(m.get("lastReport"), max_len=100)
             preview_part = f' | report="{preview}"' if preview else ""
+            m_status = str(m.get("status") or "")
+            if m_status in ("done", "completed"):
+                m_fmt = tui.ok(m_status, enabled=color_on)
+            elif m_status == "failed":
+                m_fmt = tui.err(m_status, enabled=color_on)
+            elif m_status == "running":
+                m_fmt = tui.info(m_status, enabled=color_on)
+            else:
+                m_fmt = tui.warn(m_status, enabled=color_on)
+            merged_tag = f" | {tui.ok('merged', enabled=color_on)}" if m.get("merged") else ""
             lines.append(
-                f"  - `{m['name']}` ({m.get('role', 'worker')}) | state=`{m.get('status')}` | "
-                f"session={sid} | model=`{model}` | owns=`{owns}` | wt=`{wt}` | changed={changed_n}{preview_part}"
+                f"  - `{m['name']}` ({m.get('role', 'worker')}) | state=`{m_fmt}` | "
+                f"session={sid} | model=`{model}` | owns=`{owns}` | wt=`{wt}` | changed={changed_n}{merged_tag}{preview_part}"
             )
     print("\n".join(lines))
     return 0
@@ -757,7 +776,9 @@ def _cmd_wait(argv: list) -> int:
             "members": members_map,
         }))
     else:
-        print(f"Team `{team_slug}` wait finished: {reason} (board=#{head_seq})")
+        color_on = tui.use_color()
+        reason_fmt = tui.ok(reason, enabled=color_on) if reason in ("idle", "all_finished", "member_finished", "board_message") else tui.warn(reason, enabled=color_on)
+        print(f"Team `{tui.bold(team_slug, enabled=color_on)}` wait finished: {reason_fmt} (board=#{head_seq})")
         for m in members_map.values():
             changed_n = len(m.get("changedFiles") or [])
             preview = _preview_report(m.get("lastReport"), max_len=100)
@@ -784,15 +805,16 @@ def _cmd_check(argv: list) -> int:
         return err_rc
 
     report = audit_team_contracts(team)
-    ok = report["ok"]
+    is_ok = report["ok"]
     if args.as_json:
         print(cli._dump_json({"team": team_slug, **report}))
-        return 0 if ok else 1
+        return 0 if is_ok else 1
 
-    status_word = "CLEAN" if ok else "VIOLATIONS FOUND"
+    color_on = tui.use_color()
+    status_word = tui.ok("CLEAN", enabled=color_on) if is_ok else tui.err("VIOLATIONS FOUND", enabled=color_on)
     lines = [f"### Integration Check: `{team_slug}` — {status_word}"]
-    for name, info in report["members"].items():
-        lines.append(f"- `{name}` ({info['status']}): {len(info['changedFiles'])} file(s) changed")
+    for name, member_info in report["members"].items():
+        lines.append(f"- `{name}` ({member_info['status']}): {len(member_info['changedFiles'])} file(s) changed")
     if report["protectedViolations"]:
         lines.append("- **Protected path violations**:")
         for v in report["protectedViolations"]:
@@ -806,7 +828,7 @@ def _cmd_check(argv: list) -> int:
         for o in report["overlaps"]:
             lines.append(f"  - `{o['path']}` touched by {', '.join(o['members'])}")
     print("\n".join(lines))
-    return 0 if ok else 1
+    return 0 if is_ok else 1
 
 
 def _cmd_stop(argv: list) -> int:
@@ -900,6 +922,102 @@ def _cmd_close(argv: list) -> int:
     return 0
 
 
+def _cmd_diff(argv: list) -> int:
+    from . import cli
+
+    parser = argparse.ArgumentParser(prog="claude-subagent team diff", description="Inspect worktree/branch diffs for team members.")
+    parser.add_argument("team", help="Team name")
+    parser.add_argument("member", nargs="?", default=None, help="Optional member name")
+    parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--stat", action="store_true", help="Show diffstat only")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
+    args = parser.parse_args(argv)
+
+    _, team_slug, member_slug, _, team, err_rc = _resolve_team_request(
+        args.cwd, args.team, as_json=args.as_json, reconcile=True, require_active=False, member_name=args.member
+    )
+    if err_rc is not None:
+        return err_rc
+
+    try:
+        payload = collect_team_diffs(team, member_slug, stat_only=args.stat)
+    except KeyError as exc:
+        return cli._print_cli_error(f"Error: {exc}", as_json=args.as_json)
+
+    if args.as_json:
+        print(cli._dump_json({"team": team_slug, **payload}))
+        return 0
+
+    color_on = tui.use_color()
+    print(f"### Diff: `{tui.bold(team_slug, enabled=color_on)}` (base={(payload.get('baseHead') or '-')[:12]})")
+    for entry in payload.get("members") or []:
+        header = f"- `{entry['member']}` [{entry['status']}] branch={entry.get('worktreeBranch') or '-'} changed={len(entry.get('changedFiles') or [])}"
+        print(tui.info(header, enabled=color_on))
+        if entry.get("stat"):
+            print(entry["stat"])
+        untracked = entry.get("untrackedFiles") or []
+        if untracked and (args.stat or not entry.get("diff")):
+            print(f"  untracked: {', '.join(untracked)}")
+        if not args.stat and entry.get("diff"):
+            print(entry["diff"].rstrip("\n"))
+    return 0
+
+
+def _cmd_merge(argv: list) -> int:
+    from . import cli
+
+    parser = argparse.ArgumentParser(prog="claude-subagent team merge", description="Merge member worktree branches into coordinator HEAD.")
+    parser.add_argument("team", help="Team name")
+    parser.add_argument("member", nargs="?", default=None, help="Optional member name")
+    parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--strategy", choices=("merge", "squash", "ff-only"), default="merge", help="Merge strategy")
+    parser.add_argument("--dry-run", action="store_true", help="Check mergeability without modifying HEAD")
+    parser.add_argument("--cleanup", action="store_true", help="Remove clean merged worktrees and delete merged branches")
+    parser.add_argument("--skip-check", action="store_true", help="Skip contract audit gate")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
+    args = parser.parse_args(argv)
+
+    _, team_slug, member_slug, team_dir, team, err_rc = _resolve_team_request(
+        args.cwd, args.team, as_json=args.as_json, reconcile=True, require_active=not args.dry_run, member_name=args.member
+    )
+    if err_rc is not None:
+        return err_rc
+
+    ok_merge, payload = merge_team_members(
+        team,
+        team_dir,
+        member_slug,
+        strategy=args.strategy,
+        dry_run=args.dry_run,
+        cleanup=args.cleanup,
+        skip_check=args.skip_check,
+    )
+    if args.as_json:
+        print(cli._dump_json({"team": team_slug, **payload}))
+        return 0 if ok_merge else 1
+
+    color_on = tui.use_color()
+    if not ok_merge:
+        print(tui.err(payload.get("error") or "Merge failed.", enabled=color_on))
+        return 1
+    if args.dry_run:
+        print(tui.info(f"Dry-run merge ({args.strategy}) for `{team_slug}`:", enabled=color_on))
+        for r in payload.get("results") or []:
+            state = "already-merged" if r.get("alreadyMerged") else ("clean" if r.get("canMerge") else "conflict")
+            print(f"  - {r['member']} ({r['branch']}): {state}")
+        return 0
+    print(tui.ok(f"Merged `{team_slug}` ({args.strategy}):", enabled=color_on))
+    for r in payload.get("results") or []:
+        print(f"  - {r['member']} ({r['branch']}): {r.get('action')} -> {(r.get('mergeCommit') or '')[:12]}")
+    if args.cleanup and payload.get("cleanup"):
+        wts = payload["cleanup"].get("worktrees") or []
+        brs = payload["cleanup"].get("branches") or []
+        wt_n = sum(1 for item in wts if item.get("removed"))
+        br_n = sum(1 for item in brs if item.get("deleted"))
+        print(tui.dim(f"  cleanup: removed {wt_n} worktree(s), deleted {br_n} branch(es)", enabled=color_on))
+    return 0
+
+
 def handle_team(argv: list) -> int:
     from . import cli
 
@@ -914,6 +1032,8 @@ def handle_team(argv: list) -> int:
         "post": _cmd_post,
         "wait": _cmd_wait,
         "check": _cmd_check,
+        "diff": _cmd_diff,
+        "merge": _cmd_merge,
         "stop": _cmd_stop,
         "close": _cmd_close,
         "_worker": _cmd_worker,
@@ -931,6 +1051,8 @@ def handle_team(argv: list) -> int:
             "  post <team> \"<message>\" [--as sender]                  Post to shared board\n"
             "  wait <team> [--member M] [--since N] [--any]           Wait for members or board posts\n"
             "  check <team> [-C dir] [--json]                         Audit ownership, protected paths & overlaps\n"
+            "  diff <team> [member] [--stat] [--json]                 Inspect member worktree/branch diffs\n"
+            "  merge <team> [member] [--strategy ...] [--dry-run]     Merge member worktree branches into HEAD\n"
             "  stop <team> [member]                                   Stop one or all running teammates\n"
             "  close <team> [--cleanup-worktrees] [--force]           Close team (guards dirty worktrees)\n"
             "  list [-C dir] [--all]                                  List workspace teams"

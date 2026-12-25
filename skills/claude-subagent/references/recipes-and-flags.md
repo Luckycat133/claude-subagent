@@ -114,7 +114,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 
 ### Native-Style & Management Subcommands
 - `claude-subagent [run] ["<prompt>"] [flags...] [-- <extra claude args...>]`
-- `claude-subagent team init|spawn|send|logs|status|board|post|wait|check|stop|close|list [-C <dir>] [--json] [--cleanup-worktrees]`
+- `claude-subagent team init|spawn|send|logs|status|board|post|wait|check|diff|merge|stop|close|list [-C <dir>] [--json] [--stat] [--strategy merge|squash|ff-only] [--dry-run] [--cleanup] [--cleanup-worktrees]`
 - `claude-subagent send <id> ["<message>"] [flags...]` (aliases: `reply`, `followup`, `resume`)
 - `claude-subagent fork <id> ["<message>"] [flags...]`
 - `claude-subagent ps [--all] [--native] [--status running|completed|failed|interrupted|stopped] [--limit N] [--sort recent|id] [--prune] [-C|--cwd|--workspace <dir>] [--json]` (alias: `list`)
