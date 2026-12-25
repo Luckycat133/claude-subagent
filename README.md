@@ -162,7 +162,7 @@ claude-subagent rm 1 -C /path/to/repo
 | Command | Purpose | Key Flags |
 |---|---|---|
 | `claude-subagent [run] "<prompt>"` | Spawn worker or native Claude Lead in target workspace | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
-| `claude-subagent team <subcmd>` | Multi-session team control plane (`init`, `spawn`, `send`, `status`, `board`, `post`, `wait`, `check`, `stop`, `close`, `list`) | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--since`, `--any`, `--force`, `--json` |
+| `claude-subagent team <subcmd>` | Multi-session team control plane (`init`, `spawn`, `send`, `logs`, `status`, `board`, `post`, `wait`, `check`, `stop`, `close`, `list`) | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--since`, `--any`, `--cleanup-worktrees`, `--force`, `--json` |
 | `claude-subagent send <id> "<msg>"` | Resume numbered session `#id` (`reply`, `followup`, `resume`) | `-C`, `-m`, `--provider`, `--json`, `-q` |
 | `claude-subagent fork <id> "<msg>"` | Branch session `#id` into a new numbered session | `-C`, `-w`, `-m`, `--json`, `-q` |
 | `claude-subagent ps` | List workspace sessions (`list` alias) | `-C`, `--all`, `--native`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |

@@ -30,6 +30,7 @@ from .team_audit import (
     _match_path_rule,  # noqa: F401
     _resolve_member_changed_files,  # noqa: F401
     audit_team_contracts,
+    cleanup_clean_worktrees,
     find_dirty_worktrees,
 )
 from .team_store import (
@@ -55,6 +56,7 @@ from .team_worker import (
     _build_team_system_context,
     _extract_outcome_fields,
     _persist_member_completion,
+    _preview_report,
     _run_detached_worker_spec,
     _spawn_detached_worker,
     _stop_member,
@@ -535,11 +537,92 @@ def _cmd_status(argv: list) -> int:
             wt = m.get("worktreeBranch") or m.get("worktreePath") or "shared"
             changed_n = len(m.get("changedFiles") or [])
             model = m.get("model") or "default"
+            noop_tag = (
+                " [no files changed]"
+                if (m.get("status") == "done" and not m.get("readonly") and changed_n == 0)
+                else ""
+            )
+            preview = _preview_report(m.get("lastReport"), max_len=100)
+            preview_part = f' | report="{preview}"' if preview else ""
             lines.append(
                 f"  - `{m['name']}` ({m.get('role', 'worker')}) | state=`{m.get('status')}` | "
-                f"session={sid} | model=`{model}` | owns=`{owns}` | wt=`{wt}` | changed={changed_n}"
+                f"session={sid} | model=`{model}` | owns=`{owns}` | wt=`{wt}` | changed={changed_n}{noop_tag}{preview_part}"
             )
     print("\n".join(lines))
+    return 0
+
+
+def _read_log_tail(log_path: str | None, tail_lines: int) -> str | None:
+    if not log_path or not os.path.isfile(log_path):
+        return None
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as stream:
+            lines = stream.readlines()
+    except OSError:
+        return None
+    if tail_lines > 0 and len(lines) > tail_lines:
+        lines = lines[-tail_lines:]
+    return "".join(lines).rstrip("\n")
+
+
+def _cmd_logs(argv: list) -> int:
+    from . import cli
+
+    parser = argparse.ArgumentParser(prog="claude-subagent team logs", description="Inspect a teammate's last report and background log.")
+    parser.add_argument("team", help="Team name")
+    parser.add_argument("member", help="Member name")
+    parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--raw", action="store_true", help="Print raw background log output instead of summary report")
+    parser.add_argument("--tail", type=int, default=None, help="Include last N lines of background log (default: 40 when log is shown)")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
+    args = parser.parse_args(argv)
+
+    _, team_slug, member_slug, _, team, err_rc = _resolve_team_request(
+        args.cwd, args.team, as_json=args.as_json, reconcile=True, require_active=False, member_name=args.member
+    )
+    if err_rc is not None:
+        return err_rc
+
+    member = (team.get("members") or {}).get(member_slug)
+    if not member:
+        return cli._print_cli_error(f"Error: Member '{member_slug}' not found in team '{team_slug}'.", as_json=args.as_json)
+
+    tail_n = 40 if args.tail is None else max(0, int(args.tail))
+    log_path = member.get("logPath")
+    log_tail = _read_log_tail(log_path, tail_n)
+    last_report = member.get("lastReport")
+
+    if args.as_json:
+        print(cli._dump_json({
+            "ok": True,
+            "team": team_slug,
+            "member": member_slug,
+            "status": member.get("status"),
+            "sessionId": member.get("sessionId"),
+            "changedFiles": member.get("changedFiles") or [],
+            "note": member.get("note"),
+            "lastReport": last_report,
+            "logPath": log_path,
+            "logTail": log_tail,
+        }))
+        return 0
+
+    sid = f"#{member['sessionId']}" if member.get("sessionId") is not None else "-"
+    changed_n = len(member.get("changedFiles") or [])
+    print(f"### Team `{team_slug}` / `{member_slug}` | state=`{member.get('status')}` | session={sid} | changed={changed_n}")
+    if member.get("note"):
+        print(f"- **Note**: {member['note']}")
+    if log_path:
+        print(f"- **Log**: `{log_path}`")
+    if not args.raw and last_report:
+        print("\n**Last Report:**")
+        print(last_report)
+    if args.raw or args.tail is not None or not last_report:
+        if log_tail:
+            print(f"\n**Log Tail (last {tail_n} lines):**")
+            print(log_tail)
+        elif not last_report:
+            print("\n(No report or background log recorded yet.)")
     return 0
 
 
@@ -681,7 +764,15 @@ def _cmd_wait(argv: list) -> int:
     else:
         print(f"Team `{team_slug}` wait finished: {reason} (board=#{head_seq})")
         for m in members_map.values():
-            print(f"  - {m['name']}: {m.get('status')} (exit={m.get('exitCode')}, changed={len(m.get('changedFiles') or [])})")
+            changed_n = len(m.get("changedFiles") or [])
+            noop_tag = (
+                " [no files changed]"
+                if (m.get("status") == "done" and not m.get("readonly") and changed_n == 0)
+                else ""
+            )
+            preview = _preview_report(m.get("lastReport"), max_len=100)
+            preview_part = f" — {preview}" if preview else ""
+            print(f"  - {m['name']}: {m.get('status')} (exit={m.get('exitCode')}, changed={changed_n}){noop_tag}{preview_part}")
         for msg in new_msgs:
             print(f"  board #{msg['seq']} {msg['sender']}: {msg['text']}")
     return 0 if reason != "timeout" else 1
@@ -724,6 +815,11 @@ def _cmd_check(argv: list) -> int:
         lines.append("- **Cross-member overlaps**:")
         for o in report["overlaps"]:
             lines.append(f"  - `{o['path']}` touched by {', '.join(o['members'])}")
+    if report.get("noOpWriters"):
+        lines.append(
+            f"- **No-op writer warning** (0 files changed): {', '.join(report['noOpWriters'])} "
+            f"(inspect with `claude-subagent team logs {team_slug} <member>`)"
+        )
     print("\n".join(lines))
     return 0 if ok else 1
 
@@ -769,6 +865,7 @@ def _cmd_close(argv: list) -> int:
     parser = argparse.ArgumentParser(prog="claude-subagent team close", description="Stop running members and close a team.")
     parser.add_argument("team", help="Team name")
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--cleanup-worktrees", action="store_true", help="Unlock and remove clean member git worktrees after closing")
     parser.add_argument("--force", action="store_true", help="Close even if member worktrees still have uncommitted changes")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
     args = parser.parse_args(argv)
@@ -794,6 +891,8 @@ def _cmd_close(argv: list) -> int:
         )
         return cli._print_cli_error(msg, as_json=args.as_json, extra={"team": team_slug, "dirtyWorktrees": dirty_worktrees})
 
+    cleaned_worktrees = cleanup_clean_worktrees(members, target_cwd) if args.cleanup_worktrees else []
+
     def _close(data: dict):
         data["status"] = "closed"
         return data
@@ -801,9 +900,18 @@ def _cmd_close(argv: list) -> int:
     _update_team(team_dir, _close)
     post_board_message(team_dir, "system", f"Team `{team_slug}` closed.")
     if args.as_json:
-        print(cli._dump_json({"ok": True, "team": team_slug, "status": "closed", "stopped": stopped, "dirtyWorktrees": dirty_worktrees}))
+        print(cli._dump_json({
+            "ok": True,
+            "team": team_slug,
+            "status": "closed",
+            "stopped": stopped,
+            "dirtyWorktrees": dirty_worktrees,
+            "cleanedWorktrees": cleaned_worktrees,
+        }))
     else:
-        print(f"Closed team `{team_slug}` (stopped {len(stopped)} running member(s)).")
+        removed_n = sum(1 for item in cleaned_worktrees if item.get("removed"))
+        extra = f", cleaned {removed_n} worktree(s)" if args.cleanup_worktrees else ""
+        print(f"Closed team `{team_slug}` (stopped {len(stopped)} running member(s){extra}).")
     return 0
 
 
@@ -816,6 +924,7 @@ def handle_team(argv: list) -> int:
         "spawn": _cmd_spawn,
         "send": _cmd_send,
         "status": _cmd_status,
+        "logs": _cmd_logs,
         "board": _cmd_board,
         "post": _cmd_post,
         "wait": _cmd_wait,
@@ -831,13 +940,14 @@ def handle_team(argv: list) -> int:
             "  init <team> [-C dir] [--goal ...] [--protect a,b]     Initialize a workspace team\n"
             "  spawn <team> <member> \"<brief>\" [-w] [--owns ...] [--bg]  Spawn a named teammate\n"
             "  send <team> <member> \"<message>\" [--bg]               Resume a teammate's session\n"
-            "  status <team> [-C dir] [--json]                        Show live roster & diff counts\n"
+            "  status <team> [-C dir] [--json]                        Show live roster, diff counts & report preview\n"
+            "  logs <team> <member> [--raw] [--tail N] [--json]       Inspect a teammate's report & background log\n"
             "  board <team> [--since N] [--limit N]                   Read shared message board\n"
             "  post <team> \"<message>\" [--as sender]                  Post to shared board\n"
             "  wait <team> [--member M] [--since N] [--any]           Wait for members or board posts\n"
             "  check <team> [-C dir] [--json]                         Audit ownership, protected paths & overlaps\n"
             "  stop <team> [member]                                   Stop one or all running teammates\n"
-            "  close <team> [--force]                                 Close team (guards dirty worktrees)\n"
+            "  close <team> [--cleanup-worktrees] [--force]           Close team (guards dirty worktrees)\n"
             "  list [-C dir] [--all]                                  List workspace teams"
         )
         return 0

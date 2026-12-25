@@ -188,14 +188,86 @@ def find_dirty_worktrees(members: dict, target_cwd: str) -> list[dict]:
     return dirty
 
 
+def cleanup_clean_worktrees(members: dict, target_cwd: str) -> list[dict]:
+    """Unlock and remove clean member git worktrees (distinct from `target_cwd`).
+
+    Never removes worktrees with uncommitted changes.
+    """
+    results: list[dict] = []
+    seen_paths: set[str] = set()
+    for name, member in (members or {}).items():
+        if not isinstance(member, dict):
+            continue
+        wt = member.get("worktreePath")
+        if not wt or not os.path.isdir(wt):
+            continue
+        norm_wt = normalize_workspace(wt)
+        if norm_wt == target_cwd or norm_wt in seen_paths:
+            continue
+        seen_paths.add(norm_wt)
+        uncommitted = _git_uncommitted_files(wt)
+        if uncommitted is None or len(uncommitted) > 0:
+            results.append({
+                "member": name,
+                "worktreePath": wt,
+                "worktreeBranch": member.get("worktreeBranch"),
+                "removed": False,
+                "error": "worktree has uncommitted changes" if uncommitted else "not a readable git worktree",
+            })
+            continue
+        try:
+            subprocess.run(
+                ["git", "worktree", "unlock", wt],
+                cwd=target_cwd,
+                check=False,
+                capture_output=True,
+                timeout=10,
+            )
+            proc = subprocess.run(
+                ["git", "worktree", "remove", wt],
+                cwd=target_cwd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                results.append({
+                    "member": name,
+                    "worktreePath": wt,
+                    "worktreeBranch": member.get("worktreeBranch"),
+                    "removed": True,
+                    "error": None,
+                })
+            else:
+                err_line = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[0][:160]
+                results.append({
+                    "member": name,
+                    "worktreePath": wt,
+                    "worktreeBranch": member.get("worktreeBranch"),
+                    "removed": False,
+                    "error": err_line,
+                })
+        except (OSError, subprocess.SubprocessError) as exc:
+            results.append({
+                "member": name,
+                "worktreePath": wt,
+                "worktreeBranch": member.get("worktreeBranch"),
+                "removed": False,
+                "error": str(exc),
+            })
+    return results
+
+
 def audit_team_contracts(team: dict) -> dict:
-    """Evaluate protected shared files, per-member ownership, and cross-member overlaps."""
+    """Evaluate protected shared files, per-member ownership, cross-member overlaps, and no-op writers."""
     protected = list(team.get("protectedPaths") or [])
     base_head = team.get("baseHead")
     repo_cwd = team.get("cwd")
     members_report: dict[str, dict] = {}
     protected_violations: list[dict] = []
     ownership_violations: list[dict] = []
+    no_op_writers: list[str] = []
     file_writers: dict[str, list[str]] = {}
 
     for name, member in (team.get("members") or {}).items():
@@ -209,6 +281,8 @@ def audit_team_contracts(team: dict) -> dict:
             "worktreePath": member.get("worktreePath"),
             "changedFiles": files,
         }
+        if member.get("status") == "done" and not member.get("readonly") and not files:
+            no_op_writers.append(name)
         for path in files:
             file_writers.setdefault(path, []).append(name)
             for pat in protected:
@@ -231,4 +305,5 @@ def audit_team_contracts(team: dict) -> dict:
         "protectedViolations": protected_violations,
         "ownershipViolations": ownership_violations,
         "overlaps": overlaps,
+        "noOpWriters": sorted(no_op_writers),
     }

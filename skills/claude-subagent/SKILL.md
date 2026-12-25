@@ -13,7 +13,7 @@ Subagents trade 5–15× token spend and coordination latency for clean context,
 1. **Work directly** — quick lookups, 1–3 file edits, or tightly coupled sequential steps.
 2. **Single subagent** — shield your context from wide exploration (`--readonly`), noisy test-fix loops, or one isolated feature (`-w`).
 3. **Native Claude Lead (`--agents`)** — hand a multi-part goal to one Claude Code session so it natively coordinates internal `Task`, `SendMessage`, `ListAgents`, `EnterWorktree`, and `Workflow` tools itself (`--forward-subagent-text` is enabled automatically with `--agents` so nested progress streams to stderr). Best when everything runs on Claude Code without cross-provider routing or external merge gates.
-4. **Controlled multi-session team (`claude-subagent team ...`)** — spawn independent numbered sessions under your own control when you need explicit file-ownership contracts (`--owns`, `--protect`, `team check`), mixed models/providers, parallel `--bg` fan-out (`team wait`), a shared message board (`team board` / `post`), or serial coordinator-owned merges.
+4. **Controlled multi-session team (`claude-subagent team ...`)** — spawn independent numbered sessions under your own control when you need explicit file-ownership contracts (`--owns`, `--protect`, `team check`), mixed models/providers, parallel `--bg` fan-out (`team wait`), member log inspection (`team logs`), a shared message board (`team board` / `post`), or serial coordinator-owned merges.
 
 ```bash
 # Single subagent / resume:

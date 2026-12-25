@@ -36,12 +36,13 @@ claude-subagent team init sprint1 -C /path/to/repo --goal "Fix auth & docs" --pr
 claude-subagent team spawn sprint1 backend "Fix 401 handler" -C /path/to/repo -w wt-auth --owns src/auth/ --bg
 claude-subagent team spawn sprint1 reviewer "Audit auth diff" -C /path/to/repo --readonly --bg
 claude-subagent team wait sprint1 -C /path/to/repo
+claude-subagent team logs sprint1 backend -C /path/to/repo
 claude-subagent team status sprint1 -C /path/to/repo
 claude-subagent team board sprint1 -C /path/to/repo
 claude-subagent team post sprint1 "@backend please add empty-header test" -C /path/to/repo
 claude-subagent team send sprint1 backend "Add empty-header test and re-run pytest" -C /path/to/repo
 claude-subagent team check sprint1 -C /path/to/repo --json
-claude-subagent team close sprint1 -C /path/to/repo
+claude-subagent team close sprint1 -C /path/to/repo --cleanup-worktrees
 
 # Follow-up, fork, inspect, prune, stop & clean up (bound to target workspace):
 claude-subagent send 1 -C /path/to/repo "Cover missing Authorization header and re-run pytest."
@@ -113,7 +114,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 
 ### Native-Style & Management Subcommands
 - `claude-subagent [run] ["<prompt>"] [flags...] [-- <extra claude args...>]`
-- `claude-subagent team init|spawn|send|status|board|post|wait|check|stop|close|list [-C <dir>] [--json]`
+- `claude-subagent team init|spawn|send|logs|status|board|post|wait|check|stop|close|list [-C <dir>] [--json] [--cleanup-worktrees]`
 - `claude-subagent send <id> ["<message>"] [flags...]` (aliases: `reply`, `followup`, `resume`)
 - `claude-subagent fork <id> ["<message>"] [flags...]`
 - `claude-subagent ps [--all] [--native] [--status running|completed|failed|interrupted|stopped] [--limit N] [--sort recent|id] [--prune] [-C|--cwd|--workspace <dir>] [--json]` (alias: `list`)

@@ -26,6 +26,17 @@ from .team_store import _teams_root_dir, _update_team, _utc_now, post_board_mess
 _MAX_PERSISTED_REPORT_CHARS = 8000
 
 
+def _preview_report(text: str | None, max_len: int = 120) -> str:
+    """Return the first non-empty stripped line of `text`, truncated cleanly to `max_len`."""
+    for raw_line in str(text or "").splitlines():
+        line = " ".join(raw_line.split()).strip()
+        if line:
+            if len(line) <= max_len:
+                return line
+            return line[: max(1, max_len - 3)].rstrip() + "..."
+    return ""
+
+
 def _build_team_system_context(
     team_name: str,
     cwd: str,
@@ -167,7 +178,15 @@ def _persist_member_completion(
     if applied and isinstance(updated_member, dict):
         sess_label = f"#{updated_member['sessionId']}" if updated_member.get("sessionId") is not None else "-"
         changed_n = len(updated_member.get("changedFiles") or [])
-        summary = f"Finished ({final_status}, session {sess_label}, {changed_n} file(s) changed)."
+        noop_tag = (
+            " [no files changed]"
+            if (final_status == "done" and not updated_member.get("readonly") and changed_n == 0)
+            else ""
+        )
+        summary = f"Finished ({final_status}, session {sess_label}, {changed_n} file(s) changed){noop_tag}."
+        preview = _preview_report(updated_member.get("lastReport"), max_len=120)
+        if preview:
+            summary += f" — {preview}"
         if updated_member.get("note"):
             summary += f" Note: {updated_member['note']}"
         with contextlib.suppress(OSError, ValueError):

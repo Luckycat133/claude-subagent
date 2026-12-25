@@ -141,7 +141,7 @@ claude-subagent rm 1 -C /path/to/repo
 | 命令 | 用途 | 常用参数 |
 |---|---|---|
 | `claude-subagent [run] "<prompt>"` | 在目标工作区启动子代理或原生 Claude Lead | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
-| `claude-subagent team <subcmd>` | 多会话团队控制面（`init`/`spawn`/`send`/`status`/`board`/`post`/`wait`/`check`/`stop`/`close`/`list`） | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--since`, `--any`, `--force`, `--json` |
+| `claude-subagent team <subcmd>` | 多会话团队控制面（`init`/`spawn`/`send`/`logs`/`status`/`board`/`post`/`wait`/`check`/`stop`/`close`/`list`） | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--since`, `--any`, `--cleanup-worktrees`, `--force`, `--json` |
 | `claude-subagent send <id> "<msg>"` | 续接编号会话 `#id`（别名 `reply`, `followup`, `resume`） | `-C`, `-m`, `--provider`, `--json`, `-q` |
 | `claude-subagent fork <id> "<msg>"` | 从会话 `#id` 分叉出新编号会话 | `-C`, `-w`, `-m`, `--json`, `-q` |
 | `claude-subagent ps` | 列出工作区会话（别名 `list`） | `-C`, `--all`, `--native`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |

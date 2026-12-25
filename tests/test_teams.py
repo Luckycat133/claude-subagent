@@ -562,6 +562,107 @@ class TestTeamsControlPlane(unittest.TestCase):
         self.assertIsNone(det_path)
         self.assertEqual(det_branch, "worktree-wt-auto")
 
+    def test_report_previews_noop_writer_warning_logs_and_cleanup_locked_worktrees(self):
+        self._init_git_repo(self.repo)
+        _run_team_cmd(["init", "ux", "-C", self.repo, "--goal", "UX check", "--json"])
+        tdir = teams.get_team_dir(self.repo, "ux")
+
+        # Create a real LOCKED clean worktree (matching Claude Code `-w` behavior)
+        wt_locked = os.path.join(self.td, "wt-locked-clean")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-wt-locked", wt_locked, "HEAD"], cwd=self.repo, check=True)
+        subprocess.run(["git", "worktree", "lock", wt_locked], cwd=self.repo, check=True)
+
+        logs_dir = os.path.join(tdir, "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        log_path = os.path.join(logs_dir, "noop.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("line1\nline2\nline3\n")
+
+        teams._update_team(tdir, lambda d: d["members"].update({
+            "noop": {
+                "name": "noop",
+                "role": "worker",
+                "readonly": False,
+                "status": "running",
+                "runToken": "tok-noop",
+                "owns": ["src/"],
+                "worktreePath": wt_locked,
+                "worktreeBranch": "worktree-wt-locked",
+                "logPath": log_path,
+                "changedFiles": [],
+            },
+            "scout": {
+                "name": "scout",
+                "role": "readonly",
+                "readonly": True,
+                "status": "running",
+                "runToken": "tok-scout",
+                "owns": [],
+                "changedFiles": [],
+            },
+        }))
+
+        teams._persist_member_completion(
+            tdir, "noop", exit_code=0,
+            fields={"ok": True, "sessionId": 10, "changedFiles": [], "result": "Refused: text only\nsecond line"},
+            run_token="tok-noop",
+        )
+        teams._persist_member_completion(
+            tdir, "scout", exit_code=0,
+            fields={"ok": True, "sessionId": 11, "changedFiles": [], "result": "Found 2 entrypoints."},
+            run_token="tok-scout",
+        )
+
+        # 1. Board completion post includes 1-line preview + [no files changed] for writer, NOT for readonly scout
+        _, out_bd, _ = _run_team_cmd(["board", "ux", "-C", self.repo])
+        self.assertIn("[no files changed]", out_bd)
+        self.assertIn("Refused: text only", out_bd)
+        self.assertIn("Found 2 entrypoints.", out_bd)
+
+        # 2. Plain-text status & wait surface report preview + [no files changed]
+        rc_st, out_st, _ = _run_team_cmd(["status", "ux", "-C", self.repo])
+        self.assertEqual(rc_st, 0)
+        self.assertIn("[no files changed]", out_st)
+        self.assertIn('report="Refused: text only"', out_st)
+
+        rc_wt, out_wt, _ = _run_team_cmd(["wait", "ux", "-C", self.repo])
+        self.assertEqual(rc_wt, 0)
+        self.assertIn("[no files changed]", out_wt)
+        self.assertIn("Refused: text only", out_wt)
+
+        # 3. team check flags noOpWriters (only non-readonly writer, not readonly scout)
+        rc_chk_j, out_chk_j, _ = _run_team_cmd(["check", "ux", "-C", self.repo, "--json"])
+        self.assertEqual(rc_chk_j, 0)
+        self.assertEqual(json.loads(out_chk_j)["noOpWriters"], ["noop"])
+        rc_chk_t, out_chk_t, _ = _run_team_cmd(["check", "ux", "-C", self.repo])
+        self.assertEqual(rc_chk_t, 0)
+        self.assertIn("No-op writer warning", out_chk_t)
+
+        # 4. team logs returns report, --raw log tail, and --json payload
+        rc_lg, out_lg, _ = _run_team_cmd(["logs", "ux", "noop", "-C", self.repo])
+        self.assertEqual(rc_lg, 0)
+        self.assertIn("Refused: text only", out_lg)
+        rc_lg_raw, out_lg_raw, _ = _run_team_cmd(["logs", "ux", "noop", "--raw", "--tail", "2", "-C", self.repo])
+        self.assertEqual(rc_lg_raw, 0)
+        self.assertIn("line2", out_lg_raw)
+        self.assertNotIn("line1", out_lg_raw)
+        rc_lg_j, out_lg_j, _ = _run_team_cmd(["logs", "ux", "noop", "-C", self.repo, "--json"])
+        self.assertEqual(rc_lg_j, 0)
+        self.assertEqual(json.loads(out_lg_j)["sessionId"], 10)
+
+        # 5. team close --cleanup-worktrees unlocks and removes the clean locked worktree
+        rc_cl, out_cl, _ = _run_team_cmd(["close", "ux", "--cleanup-worktrees", "-C", self.repo, "--json"])
+        self.assertEqual(rc_cl, 0)
+        cl_data = json.loads(out_cl)
+        self.assertEqual(len(cl_data["cleanedWorktrees"]), 1)
+        self.assertTrue(cl_data["cleanedWorktrees"][0]["removed"])
+        self.assertFalse(os.path.isdir(wt_locked))
+
+        # 6. team logs still works read-only on closed team
+        rc_lg_closed, out_lg_closed, _ = _run_team_cmd(["logs", "ux", "noop", "-C", self.repo])
+        self.assertEqual(rc_lg_closed, 0)
+        self.assertIn("Refused: text only", out_lg_closed)
+
 
 if __name__ == "__main__":
     unittest.main()

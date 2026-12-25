@@ -39,7 +39,7 @@ What makes parallel agents actually ship clean code is rarely the spawner—it i
 5. **Independent adversarial review (countering conformity bias)**:
    - Same-model agents reviewing each other easily fall into false consensus when handed a reassuring summary. Give a fresh `--readonly` / `--role review` worker the requirement, diff, and concrete failure-mode questions—without the author's self-assessment—so it forms an independent verdict.
 6. **Bounded concurrency & clean teardown**:
-   - Keep active teams lean (typically 2–4 members; 3–5 max). Use `team wait` instead of manual polling loops, inspect `git status --short`, and close teams (`team close`) once worktrees are integrated or removed (`team close` refuses by default if any member worktree still has uncommitted edits).
+   - Keep active teams lean (typically 2–4 members; 3–5 max). Use `team wait` instead of manual polling loops, inspect member logs with `team logs <team> <member>`, inspect `git status --short`, and close teams (`team close --cleanup-worktrees`) once worktrees are integrated or ready to remove (`team close` refuses by default if any member worktree still has uncommitted edits).
 
 ---
 

@@ -2,6 +2,13 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.7.1] - 2026-12-25
+
+### Added
+- **Direct teammate log & report inspection (`claude-subagent team logs <team> <member>`)**: Read-only subcommand (works on both active and closed teams) surfacing a teammate's persisted `lastReport`, session ID, and optional `--raw` / `--tail N` background worker log output (plus `--json`).
+- **Safe locked-worktree teardown (`claude-subagent team close --cleanup-worktrees`)**: Opt-in cleanup that unlocks and removes clean member git worktrees (handling Claude Code's default `locked` worktrees cleanly) while preserving the dirty-worktree safety guard.
+- **Instant visibility into silent no-op / refused workers**: Plain-text `team status`, `team wait`, and automatic `team board` completion posts now display a 1-line `lastReport` preview and a `[no files changed]` flag for non-readonly writers that exit `0` without changing any files; `team check` also reports `noOpWriters` in JSON and text warnings.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added
