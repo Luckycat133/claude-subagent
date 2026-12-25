@@ -1,6 +1,6 @@
 # claude-subagent
 
-> Headless Claude Code subagent runner (`v0.6.4`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated, context-shielding subagent pool for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with zero permanent MCP overhead and zero third-party Python dependencies.
+> Headless Claude Code subagent & team orchestration runner (`v0.7.0`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated subagent pool, native multi-agent Lead (`--agents`), or controlled multi-session team (`team`) for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with zero permanent MCP overhead and zero third-party Python dependencies.
 
 ## What It Solves
 
@@ -22,19 +22,20 @@ git clone https://github.com/Luckycat133/claude-subagent.git && cd claude-subage
 
 Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crouter` for multi-provider/Ollama/OpenRouter routing via `--once`).
 
-## Core `v0.6.4` CLI Verbs & Setup
+## Core `v0.7.0` CLI Verbs & Setup
 
 - `claude-subagent setup --discover` — inspect available `claude` CLI, optional `crouter` providers/models, and local agents
 - `claude-subagent setup --backend native --provider claude --delegation-mode proactive` — persist default route and policies (`~/.config/claude-subagent/config.json`); optional `--claude-args "<flags>"` customizes default `claude` args (`""` clears)
-- `claude-subagent [-C <dir>] [-w [branch]] [-R|--readonly] [-m <model>] "<task>"` — spawn a workspace-bound worker (pipes `stdin`, supports `--json`)
+- `claude-subagent [-C <dir>] [-w [branch]] [-R|--readonly] [-m <model>] [--agents <json|file>] "<task>"` — spawn a single worker or native Claude Code Lead (auto-enables `--forward-subagent-text` in `stream-json`, pipes `stdin`, supports `--json`)
+- `claude-subagent team init|spawn|send|status|board|post|wait|check|stop|close|list [-C <dir>] [--json]` — coordinate multi-session teams with `--bg` parallel spawns, shared message board, and `--owns`/`--protect` integration contract checks (`team check`)
 - `claude-subagent send <id> "<msg>"` — resume numbered session `#id` in its workspace (aliases: `reply`, `followup`, `resume`)
 - `claude-subagent fork <id> "<msg>"` — branch session `#id` into a new numbered session (`--fork-session`)
-- `claude-subagent ps [--all] [--status running|completed|failed|interrupted|stopped] [--limit N] [--sort recent|id] [--prune]` — list or prune stale-PID sessions (`sessions prune [--all]`)
+- `claude-subagent ps [--all] [--native] [--status running|completed|failed|interrupted|stopped] [--limit N] [--sort recent|id] [--prune]` — list or prune stale-PID sessions (`--native` also queries `claude agents --json`)
 - `claude-subagent show <id>` — inspect session status, model, worktree, and native transcript path
 - `claude-subagent stop <id>` — terminate a running session's process group and confirm exit
 - `claude-subagent rm <id>` — stop (if running) and remove a session entry (`clear` clears all for workspace)
 - `claude-subagent models [--json]` — list saved default route, native Claude aliases (`sonnet`, `opus`, `haiku`, `fable`), and `crouter` providers
-- `claude-subagent doctor [-C <dir>] [--json]` — read-only health check for config, binaries, routes, and workspace sessions
+- `claude-subagent doctor [-C <dir>] [--json]` — read-only health check for config, binaries, routes, startup hooks/plugins, and workspace sessions
 
 ## Key Differentiators
 
@@ -48,7 +49,7 @@ Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crou
 
 - [README (English)](README.md): Overview, installation, quick start, CLI reference, and project layout.
 - [README (简体中文)](README.zh-CN.md): Chinese documentation and CLI reference.
-- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.6.4`).
+- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.7.0`).
 - [Agent Skill](skills/claude-subagent/SKILL.md): Concise orchestration rules, adaptive prompting, consent-first model tiering, and verification workflow.
 - [Team Topologies](skills/claude-subagent/references/team-topologies.md): Team/swarm topologies, strong vs. weak/local prompt templates, and model-tiering policy.
 - [Exception Handling](skills/claude-subagent/references/exception-handling.md): Recovery playbook for active-round locks, timeouts, and interrupted sessions.

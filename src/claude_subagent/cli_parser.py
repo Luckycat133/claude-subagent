@@ -28,9 +28,11 @@ def build_parser() -> argparse.ArgumentParser:
             "  claude-subagent -m <model> \"<task>\"             One-shot model override (keeps default otherwise)\n"
             "  claude-subagent -w \"<task>\"                     Spawn in an isolated git worktree\n"
             "  claude-subagent --readonly \"<task>\"             Spawn a read-only scout/reviewer\n"
+            "  claude-subagent --agents <json-or-file> \"<goal>\" Run a native Claude Code Lead with typed subagents\n"
+            "  claude-subagent team init|spawn|status|board|wait|check|close  Coordinate multi-session teams\n"
             "  claude-subagent send <id> \"<message>\"           Continue session #id in target workspace\n"
             "  claude-subagent fork <id> \"<message>\"           Branch session #id into a new #id\n"
-            "  claude-subagent ps [--all] [--status S] [--prune] List or prune workspace sessions\n"
+            "  claude-subagent ps [--all] [--native] [--prune] List or prune workspace sessions\n"
             "  claude-subagent show|stop|rm <id>                Inspect, stop, or remove session #id\n"
             "  claude-subagent models [--json]                  List saved default, native aliases & crouter models\n"
             "  claude-subagent doctor [--json]                  Check config, binaries & workspace sessions\n"
@@ -56,6 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-w", "--worktree", nargs="?", const=True, default=None, help="Create or use a git worktree for isolated execution (optional branch/worktree name)")
     parser.add_argument("-n", "--name", "--title", dest="title", default=None, help="Custom display title for this session (auto-derived from prompt if omitted)")
     parser.add_argument("--agent", default=None, help="Invoke a specific Claude Code agent definition (from ~/.claude/agents/ or .claude/agents/)")
+    parser.add_argument("--agents", default=None, help="JSON object string or path to a JSON file defining custom Claude Code subagents (--agents)")
+    parser.add_argument("--forward-subagent-text", action="store_true", help="Forward nested subagent text/activity in stream-json output (auto-enabled with --agents)")
     parser.add_argument("--role", choices=["research", "review", "implement"], default=None, help="Quick role preset (maps to workflow-researcher/reviewer/implementer or readonly fallback)")
     parser.add_argument("-R", "--readonly", action="store_true", help="Read-only shorthand (equivalent to --allowed-tools readonly)")
     parser.add_argument("--effort", default=None, choices=list(EFFORT_LEVELS), help="Reasoning effort level for this session")

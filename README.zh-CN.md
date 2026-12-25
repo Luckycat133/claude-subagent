@@ -18,7 +18,10 @@
 ## 核心特性
 
 - **开箱即用的原生 Claude Code 体验**：支持 `claude-subagent "做 X"`、`claude-subagent -C /repo -R "..."`、`claude-subagent -w "..."` 或管道 `stdin` 传参；默认直接完整继承你手开交互式 Claude Code 的 MCP、Chrome、插件、`CLAUDE.md`、LSP、记忆与思考深度，无需额外配置参数。
-- **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`fork`、`ps`、`show`、`stop`、`rm` 严格绑定到指定目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区列出全部会话）。
+- **双模式多 Agent 团队编排（原生带队 + 多会话受控团队）**：
+  - **Claude 原生带队模式（`--agents`）**：把复杂目标和角色定义（`--agents <json|file>`）交给单个 Claude Code Lead，由其原生调用内部 `Task`/`SendMessage`/`EnterWorktree`/`Workflow` 自动决定单干还是拆队并行，并自动开启 `--forward-subagent-text` 透传嵌套进度。
+  - **多会话受控团队模式（`claude-subagent team ...`）**：纯标准库零守护进程控制面（`init`/`spawn --bg`/`send`/`status`/`board`/`post`/`wait`/`check`/`stop`/`close`/`list`），支持跨模型/跨供应商混编、共享留言板、异步并行派工，以及合并前的文件归属与共享保护文件检查（`--owns` / `--protect` / `team check`）。
+- **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`fork`、`ps`、`show`、`stop`、`rm` 严格绑定到指定目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区列出全部会话，`ps --native` 可同屏查看原生 `claude agents --json` 会话）。
 - **原生风格动词 & 可观测性**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps [--all] [--status S] [--limit N] [--sort recent|id] [--prune]`、`sessions prune [--all]`、`show <id>`、`stop <id>`、`rm <id>`、`models`、`doctor --json` 与 `--json` 结构化信封；执行过程通过 `stream-json` 向 `stderr` 输出实时进度。
 - **默认模型稳固 + 按次自由选模**：保留已持久化的默认路由，同时支持单次 `-m <model>` 覆盖（`sonnet`/`opus`/`haiku`/`fable`/`claude-*` 自动走原生 `claude`，其余模型自动继承已保存的默认供应商）、`--provider <p>` 与 `--fallback-model`。
 - **原生 Claude Code 会话持久化**：默认传入预分配的 `--session-id`（仅在传 `--ephemeral` / `--no-session-persistence` 时跳过），原生 Claude Code JSONL 会话记录与中断遥测恢复开箱即用。

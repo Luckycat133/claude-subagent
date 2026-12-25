@@ -92,6 +92,7 @@ from .subcommands import (
     handle_sessions,
     handle_setup,
 )
+from .teams import handle_team
 from .telemetry import (
     StreamStateTracker,  # noqa: F401
     _encode_claude_project_dir,  # noqa: F401
@@ -133,12 +134,14 @@ __all__ = [
     "handle_models",
     "handle_sessions",
     "handle_setup",
+    "handle_team",
     "list_all_sessions",
     "load_config",
     "main",
     "normalize_workspace",
     "prune_stale_sessions",
     "reset_config",
+    "resolve_agents_input",
     "resolve_json_schema_input",
     "resolve_prompt_input",
     "resolve_session_entry",
@@ -193,6 +196,21 @@ def resolve_json_schema_input(schema: str) -> str:
     return schema if content is None else content.strip()
 
 
+def resolve_agents_input(value: str) -> str:
+    """Resolve inline JSON object string or a path to a JSON file for --agents."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid --agents value: expected a non-empty JSON object string or file path.")
+    content = _read_input_file(value)
+    raw = value if content is None else content.strip()
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid --agents JSON: {exc.msg}") from exc
+    if not isinstance(parsed, dict):
+        raise TypeError(f"Invalid --agents value: expected a JSON object, got {type(parsed).__name__}.")
+    return raw
+
+
 def _resolve_role_defaults(
     role: str | None = None,
     agent: str | None = None,
@@ -244,6 +262,8 @@ def build_command(
     allowed_tools: str | None = None,
     disallowed_tools: str | None = None,
     agent: str | None = None,
+    agents: str | None = None,
+    forward_subagent_text: bool = False,
     effort: str | None = None,
     title: str | None = None,
     add_dirs: list | None = None,
@@ -291,10 +311,17 @@ def build_command(
     for flag, val in (
         ("--disallowedTools", disallowed_tools),
         ("--agent", agent),
+        ("--agents", agents),
         ("--effort", eff_effort),
         ("-n", title),
     ):
         _append_opt(claude_args, flag, val)
+    if (
+        eff_format == "stream-json"
+        and (forward_subagent_text or bool(agents))
+        and not _has_claude_flag(extra_claude_args, "--forward-subagent-text")
+    ):
+        claude_args.append("--forward-subagent-text")
 
     for directory in add_dirs or []:
         if directory and directory.strip():
@@ -361,7 +388,7 @@ def build_command(
 
 
 _DISPATCH_VERBS = frozenset({
-    "setup", "config", "models", "doctor", "sessions",
+    "setup", "config", "models", "doctor", "sessions", "team",
     "list", "ps", "clear", "show", "stop", "rm", "close",
     "run", *FOLLOWUP_VERBS,
 })
@@ -438,6 +465,7 @@ def main(argv=None):
         "models": handle_models,
         "doctor": handle_doctor,
         "sessions": handle_sessions,
+        "team": handle_team,
     }
     if verb in direct_handlers:
         sys.exit(direct_handlers[verb](verb_rest))
@@ -514,7 +542,8 @@ def main(argv=None):
         worktree=eff_worktree, model=args.model, provider=args.provider, budget=args.budget,
         timeout=args.timeout, bare=args.bare, strict_mcp=args.strict_mcp, with_mcp=args.with_mcp,
         mcp_configs=args.mcp_config, chrome=args.chrome, allowed_tools=args.allowed_tools or args.tools,
-        disallowed_tools=args.disallowed_tools, agent=args.agent, role=args.role, readonly=args.readonly,
+        disallowed_tools=args.disallowed_tools, agent=args.agent, agents=args.agents,
+        forward_subagent_text=args.forward_subagent_text, role=args.role, readonly=args.readonly,
         effort=args.effort, title=args.title, add_dirs=args.add_dir,
         append_system_prompt=args.append_system_prompt, permission_mode=args.permission_mode,
         allow_unconfigured=args.allow_unconfigured, max_output_chars=args.max_output_chars,

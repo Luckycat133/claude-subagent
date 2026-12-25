@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-subagent"
-version = "0.6.4"
-description = "Headless Claude Code subagent CLI & universal Agent Skill with persistent setup, numbered sessions, and git worktree isolation."
+version = "0.7.0"
+description = "Headless Claude Code subagent & team orchestration CLI + universal Agent Skill with native Lead support, multi-session team control, numbered sessions, and git worktree isolation."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

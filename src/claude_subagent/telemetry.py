@@ -23,6 +23,20 @@ def parse_stream_event(line: str):
         return None
 
 
+_ORCHESTRATION_TOOLS = {
+    "Task",
+    "SendMessage",
+    "ListAgents",
+    "EnterWorktree",
+    "ExitWorktree",
+    "TaskStop",
+    "Monitor",
+    "Workflow",
+    "ScheduleWakeup",
+    "CronCreate",
+}
+
+
 def _extract_activity_from_assistant_message(msg: dict) -> tuple:
     """Return (model_or_none, activity_or_none, text_or_none) from a Claude assistant message."""
     if not isinstance(msg, dict):
@@ -41,15 +55,37 @@ def _extract_activity_from_assistant_message(msg: dict) -> tuple:
                 tinp = block.get("input") or {}
                 hint = ""
                 if isinstance(tinp, dict):
-                    subagent_type = str(tinp.get("subagent_type") or "").strip()
-                    if subagent_type:
-                        desc = str(tinp.get("description") or "").strip()
-                        hint = (f"{subagent_type}: {desc}" if desc else subagent_type).splitlines()[0][:120]
-                    else:
-                        for key in ("command", "file_path", "path", "pattern", "query", "skill", "url", "description"):
+                    if tname == "SendMessage":
+                        recipient = str(tinp.get("recipient") or tinp.get("to") or "").strip()
+                        preview = str(tinp.get("content") or tinp.get("message") or tinp.get("text") or "").splitlines()[0][:80].strip()
+                        if recipient and preview:
+                            hint = f"to {recipient}: {preview}"
+                        elif recipient:
+                            hint = f"to {recipient}"
+                        elif preview:
+                            hint = preview
+                    elif tname in ("Task", "Agent"):
+                        subagent_type = str(tinp.get("subagent_type") or tinp.get("name") or "").strip()
+                        desc = str(tinp.get("description") or tinp.get("prompt") or "").splitlines()[0][:100].strip()
+                        if subagent_type and desc:
+                            hint = f"{subagent_type}: {desc}"[:120]
+                        elif subagent_type or desc:
+                            hint = (subagent_type or desc)[:120]
+                    elif tname in _ORCHESTRATION_TOOLS:
+                        for key in ("name", "description", "reason", "command", "cron", "prompt", "query"):
                             if tinp.get(key):
                                 hint = str(tinp[key]).splitlines()[0][:120]
                                 break
+                    else:
+                        subagent_type = str(tinp.get("subagent_type") or "").strip()
+                        if subagent_type:
+                            desc = str(tinp.get("description") or "").strip()
+                            hint = (f"{subagent_type}: {desc}" if desc else subagent_type).splitlines()[0][:120]
+                        else:
+                            for key in ("command", "file_path", "path", "pattern", "query", "skill", "url", "description"):
+                                if tinp.get(key):
+                                    hint = str(tinp[key]).splitlines()[0][:120]
+                                    break
                 activity = f"Tool `{tname}`" + (f": {hint}" if hint else "")
                 break
             if btype == "text" and block.get("text", "").strip():
@@ -85,8 +121,17 @@ class StreamStateTracker:
                 self.model = ev.get("model")
             return None
         if etype == "assistant":
-            self.turns += 1
+            is_subagent = bool(ev.get("parent_tool_use_id"))
             msg_model, msg_act, msg_txt = _extract_activity_from_assistant_message(ev.get("message"))
+            if is_subagent:
+                if msg_act:
+                    nested_act = f"[subagent] {msg_act}"
+                    self.last_activity = nested_act
+                    if nested_act != self.last_reported_activity:
+                        self.last_reported_activity = nested_act
+                        return nested_act
+                return None
+            self.turns += 1
             if msg_model and (msg_model != "<synthetic>" or self.model is None):
                 self.model = msg_model
             if msg_txt:

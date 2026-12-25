@@ -81,7 +81,8 @@ def execute_subagent(
     worktree: str | None = None, model: str | None = None, provider: str | None = None, budget: float | None = None,
     timeout: int | None = None, bare: bool = False, strict_mcp: bool = False, with_mcp: bool = False,
     mcp_configs: list | None = None, chrome: bool | None = None, allowed_tools: str | None = None,
-    disallowed_tools: str | None = None, agent: str | None = None, role: str | None = None, readonly: bool = False,
+    disallowed_tools: str | None = None, agent: str | None = None, agents: str | None = None,
+    forward_subagent_text: bool = False, role: str | None = None, readonly: bool = False,
     effort: str | None = None, title: str | None = None, add_dirs: list | None = None,
     append_system_prompt: str | None = None, permission_mode: str | None = None,
     allow_unconfigured: bool = False, max_output_chars: int | None = None, raw_json: bool = False,
@@ -151,6 +152,10 @@ def execute_subagent(
         elif cli._has_claude_flag(merged_extra_claude_args, "--no-chrome"):
             eff_chrome = False
     eff_effort = effort
+    try:
+        resolved_agents = cli.resolve_agents_input(agents) if agents else None
+    except (ValueError, TypeError) as e:
+        return error_result(str(e), f"Error: {e}")
     resolved_schema = cli.resolve_json_schema_input(json_schema) if json_schema else None
 
     target_session_uuid, target_numeric_id, target_title, prior_worktree_path, prior_model, sess_err = _resolve_session_target(
@@ -169,6 +174,7 @@ def execute_subagent(
             resume_uuid=target_session_uuid, continue_session=continue_session, session_id=pre_session_uuid,
             worktree=worktree, budget=budget, bare=bare, strict_mcp=eff_strict_mcp,
             allowed_tools=eff_allowed_tools, disallowed_tools=disallowed_tools, agent=eff_agent,
+            agents=resolved_agents, forward_subagent_text=forward_subagent_text,
             effort=eff_effort, title=title, add_dirs=add_dirs, append_system_prompt=append_system_prompt,
             permission_mode=eff_permission_mode, crouter_path=resolved_crouter, output_format=output_format, chrome=eff_chrome,
             mcp_configs=mcp_configs, fork_session=fork_session, fallback_model=fallback_model,
@@ -181,6 +187,8 @@ def execute_subagent(
         return 0, cli._dump_json({
             "cwd": target_cwd, "routeSource": route_source, "backend": eff_backend,
             "provider": eff_provider, "model": eff_model, "agent": eff_agent,
+            "agents": resolved_agents,
+            "forwardSubagentText": bool(output_format == "stream-json" and (forward_subagent_text or resolved_agents)),
             "allowedTools": eff_allowed_tools, "permissionMode": eff_permission_mode,
             "strictMcp": eff_strict_mcp, "chrome": eff_chrome, "effort": eff_effort, "ephemeral": ephemeral,
             "forkSession": fork_session, "sessionId": target_session_uuid or pre_session_uuid,
