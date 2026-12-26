@@ -552,10 +552,9 @@ def run_team_watch(
     color = tui.use_color(out)
     width = _terminal_width(out)
 
+    audit_report: dict | None = None
     with contextlib.suppress(Exception):
-        audit_report: dict | None = audit_team_contracts(team)
-    if "audit_report" not in locals():
-        audit_report = None
+        audit_report = audit_team_contracts(team)
 
     if once or not is_tty:
         frame = render_watch_frame(
