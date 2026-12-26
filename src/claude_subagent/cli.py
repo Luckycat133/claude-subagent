@@ -21,6 +21,7 @@ from .cli_parser import (
     TOOL_PRESETS,
     build_parser,
 )
+from .completion import handle_completion
 from .configuration import (
     NATIVE_CLAUDE_MODEL_ALIASES,  # noqa: F401
     _is_executable_file,
@@ -128,6 +129,7 @@ __all__ = [
     "get_config_path",
     "get_registry_path",
     "get_sessions_data",
+    "handle_completion",
     "handle_config",
     "handle_doctor",
     "handle_models",
@@ -387,7 +389,7 @@ def build_command(
 
 
 _DISPATCH_VERBS = frozenset({
-    "setup", "config", "models", "doctor", "sessions", "team",
+    "setup", "config", "models", "doctor", "sessions", "team", "completion",
     "list", "ps", "clear", "show", "stop", "rm", "close",
     "run", *FOLLOWUP_VERBS,
 })
@@ -465,6 +467,7 @@ def main(argv=None):
         "doctor": handle_doctor,
         "sessions": handle_sessions,
         "team": handle_team,
+        "completion": handle_completion,
     }
     if verb in direct_handlers:
         sys.exit(direct_handlers[verb](verb_rest))

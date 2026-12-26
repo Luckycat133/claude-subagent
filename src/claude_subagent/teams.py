@@ -54,6 +54,8 @@ from .team_store import (
     reset_board_file,
     validate_team_identifier,
 )
+from .team_up import load_team_spec, run_team_up
+from .team_watch import run_team_watch
 from .team_worker import (
     _build_team_system_context,
     _extract_outcome_fields,
@@ -158,7 +160,10 @@ def _cmd_init(argv: list) -> int:
         }
         _write_json_atomic(_team_json_path(team_dir), payload)
 
-    msg = f"Team `{slug}` initialized." + (f" Goal: {payload['goal']}" if payload["goal"] else "")
+    msg = f"Team `{slug}` initialized."
+    if payload["goal"]:
+        goal_txt = payload["goal"].rstrip(".")
+        msg += f" Goal: {goal_txt}."
     if protected:
         msg += f" Protected shared paths: {', '.join(protected)}."
     first_post = post_board_message(team_dir, "system", msg)
@@ -543,7 +548,11 @@ def _cmd_status(argv: list) -> int:
         for m in members.values():
             sid = f"#{m['sessionId']}" if m.get("sessionId") is not None else "-"
             owns = ", ".join(m.get("owns") or []) or "*"
-            wt = m.get("worktreeBranch") or m.get("worktreePath") or "shared"
+            wt = m.get("worktreeBranch") or m.get("worktreePath") or (
+                f"worktree-{m['worktree']}"
+                if isinstance(m.get("worktree"), str) and m.get("worktree")
+                else ("worktree" if m.get("worktree") else "shared")
+            )
             changed_n = len(m.get("changedFiles") or [])
             model = m.get("model") or "default"
             preview = _preview_report(m.get("lastReport"), max_len=100)
@@ -898,7 +907,7 @@ def _cmd_close(argv: list) -> int:
         )
         return cli._print_cli_error(msg, as_json=args.as_json, extra={"team": team_slug, "dirtyWorktrees": dirty_worktrees})
 
-    cleaned_worktrees = cleanup_clean_worktrees(members, target_cwd) if args.cleanup_worktrees else []
+    cleaned_worktrees = cleanup_clean_worktrees(members, target_cwd, force=args.force) if args.cleanup_worktrees else []
 
     def _close(data: dict):
         data["status"] = "closed"
@@ -972,6 +981,7 @@ def _cmd_merge(argv: list) -> int:
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--strategy", choices=("merge", "squash", "ff-only"), default="merge", help="Merge strategy")
     parser.add_argument("--dry-run", action="store_true", help="Check mergeability without modifying HEAD")
+    parser.add_argument("--auto-commit", action="store_true", help="Auto-commit dirty member worktrees after contract check passes")
     parser.add_argument("--cleanup", action="store_true", help="Remove clean merged worktrees and delete merged branches")
     parser.add_argument("--skip-check", action="store_true", help="Skip contract audit gate")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
@@ -991,6 +1001,7 @@ def _cmd_merge(argv: list) -> int:
         dry_run=args.dry_run,
         cleanup=args.cleanup,
         skip_check=args.skip_check,
+        auto_commit=args.auto_commit,
     )
     if args.as_json:
         print(cli._dump_json({"team": team_slug, **payload}))
@@ -1004,11 +1015,13 @@ def _cmd_merge(argv: list) -> int:
         print(tui.info(f"Dry-run merge ({args.strategy}) for `{team_slug}`:", enabled=color_on))
         for r in payload.get("results") or []:
             state = "already-merged" if r.get("alreadyMerged") else ("clean" if r.get("canMerge") else "conflict")
-            print(f"  - {r['member']} ({r['branch']}): {state}")
+            ac_tag = " [would auto-commit]" if r.get("wouldAutoCommit") else ""
+            print(f"  - {r['member']} ({r['branch']}): {state}{ac_tag}")
         return 0
     print(tui.ok(f"Merged `{team_slug}` ({args.strategy}):", enabled=color_on))
     for r in payload.get("results") or []:
-        print(f"  - {r['member']} ({r['branch']}): {r.get('action')} -> {(r.get('mergeCommit') or '')[:12]}")
+        ac_tag = " [auto-committed]" if r.get("autoCommitted") else ""
+        print(f"  - {r['member']} ({r['branch']}): {r.get('action')} -> {(r.get('mergeCommit') or '')[:12]}{ac_tag}")
     if args.cleanup and payload.get("cleanup"):
         wts = payload["cleanup"].get("worktrees") or []
         brs = payload["cleanup"].get("branches") or []
@@ -1018,14 +1031,73 @@ def _cmd_merge(argv: list) -> int:
     return 0
 
 
+def _cmd_watch(argv: list) -> int:
+    parser = argparse.ArgumentParser(prog="claude-subagent team watch", description="Live terminal dashboard for a team.")
+    parser.add_argument("team", help="Team name")
+    parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--interval", type=float, default=0.5, help="Refresh interval in seconds (default: 0.5)")
+    parser.add_argument("--once", action="store_true", help="Render a single frame and exit")
+    parser.add_argument("--keep-open", action="store_true", help="Keep watching even after all members settle")
+    parser.add_argument("--timeout", type=float, default=None, help="Optional max watch duration in seconds")
+    args = parser.parse_args(argv)
+
+    _, _, _, team_dir, _, err_rc = _resolve_team_request(
+        args.cwd, args.team, as_json=False, reconcile=False, require_active=False
+    )
+    if err_rc is not None:
+        return err_rc
+    assert team_dir is not None
+    return run_team_watch(
+        team_dir,
+        interval=args.interval,
+        once=args.once,
+        keep_open=args.keep_open,
+        timeout=args.timeout,
+    )
+
+
+def _cmd_up(argv: list) -> int:
+    from . import cli
+
+    parser = argparse.ArgumentParser(prog="claude-subagent team up", description="Initialize a team and fan out members from a JSON spec.")
+    parser.add_argument("spec", help="Path to JSON spec file, inline JSON object, or '-' for stdin")
+    parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--replace", action="store_true", help="Replace an existing team of the same name")
+    parser.add_argument("--wait", action="store_true", help="Wait for all spawned members to finish")
+    parser.add_argument("--watch", action="store_true", help="Open live terminal dashboard after spawning")
+    parser.add_argument("--timeout", type=float, default=None, help="Optional timeout in seconds for --wait / --watch")
+    parser.add_argument("--dry-run", action="store_true", help="Validate and print resolved launch plan without executing")
+    parser.add_argument("-q", "--quiet", action="store_true", help="Suppress stderr progress lines")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
+    args = parser.parse_args(argv)
+
+    try:
+        spec = load_team_spec(args.spec)
+    except ValueError as exc:
+        return cli._print_cli_error(f"Error: {exc}", as_json=args.as_json)
+    return run_team_up(
+        spec,
+        args.cwd,
+        replace=args.replace,
+        dry_run=args.dry_run,
+        wait=args.wait,
+        watch=args.watch,
+        timeout=args.timeout,
+        quiet=args.quiet,
+        as_json=args.as_json,
+    )
+
+
 def handle_team(argv: list) -> int:
     from . import cli
 
     subcommands = {
         "init": _cmd_init,
+        "up": _cmd_up,
         "list": _cmd_list,
         "spawn": _cmd_spawn,
         "send": _cmd_send,
+        "watch": _cmd_watch,
         "status": _cmd_status,
         "logs": _cmd_logs,
         "board": _cmd_board,
@@ -1043,8 +1115,10 @@ def handle_team(argv: list) -> int:
             "Usage: claude-subagent team <subcommand> [options]\n\n"
             "Subcommands:\n"
             "  init <team> [-C dir] [--goal ...] [--protect a,b]     Initialize a workspace team\n"
+            "  up <spec.json|-> [-C dir] [--wait|--watch] [--dry-run] Launch a full team from a JSON spec\n"
             "  spawn <team> <member> \"<brief>\" [-w] [--owns ...] [--bg]  Spawn a named teammate\n"
             "  send <team> <member> \"<message>\" [--bg]               Resume a teammate's session\n"
+            "  watch <team> [-C dir] [--once] [--interval 0.5]        Live terminal dashboard for a team\n"
             "  status <team> [-C dir] [--json]                        Show live roster, diff counts & report preview\n"
             "  logs <team> <member> [--raw] [--tail N] [--json]       Inspect a teammate's report & background log\n"
             "  board <team> [--since N] [--limit N]                   Read shared message board\n"
@@ -1052,7 +1126,7 @@ def handle_team(argv: list) -> int:
             "  wait <team> [--member M] [--since N] [--any]           Wait for members or board posts\n"
             "  check <team> [-C dir] [--json]                         Audit ownership, protected paths & overlaps\n"
             "  diff <team> [member] [--stat] [--json]                 Inspect member worktree/branch diffs\n"
-            "  merge <team> [member] [--strategy ...] [--dry-run]     Merge member worktree branches into HEAD\n"
+            "  merge <team> [member] [--auto-commit] [--cleanup]      Merge member worktree branches into HEAD\n"
             "  stop <team> [member]                                   Stop one or all running teammates\n"
             "  close <team> [--cleanup-worktrees] [--force]           Close team (guards dirty worktrees)\n"
             "  list [-C dir] [--all]                                  List workspace teams"

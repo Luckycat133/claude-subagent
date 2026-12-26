@@ -299,6 +299,25 @@ def _record_member_merged(
     _update_team(team_dir, _mut)
 
 
+def _auto_commit_worktree(wt_path: str, team_slug: str, member_name: str) -> tuple[bool, str | None, str | None]:
+    """Stage and commit uncommitted changes inside a member worktree (excluding `.claude/worktrees`)."""
+    add_proc = _run_git_text(wt_path, ["add", "-A", "--", ".", ":(exclude).claude/worktrees"], timeout=15)
+    if add_proc.returncode != 0:
+        add_proc = _run_git_text(wt_path, ["add", "-A"], timeout=15)
+    if add_proc.returncode != 0:
+        err = (add_proc.stderr or add_proc.stdout or f"git add exit {add_proc.returncode}").strip()[:200]
+        return False, None, err
+    staged_check = _run_git_text(wt_path, ["diff", "--cached", "--quiet"], timeout=10)
+    if staged_check.returncode == 0:
+        return True, get_git_head(wt_path), None
+    msg = f"chore(team): commit {team_slug}/{member_name} worktree changes"
+    commit_proc = _run_git_text(wt_path, ["commit", "-m", msg], timeout=20)
+    if commit_proc.returncode != 0:
+        err = (commit_proc.stderr or commit_proc.stdout or f"git commit exit {commit_proc.returncode}").strip()[:200]
+        return False, None, err
+    return True, get_git_head(wt_path), None
+
+
 def merge_team_members(
     team: dict,
     team_dir: str,
@@ -308,6 +327,7 @@ def merge_team_members(
     dry_run: bool = False,
     cleanup: bool = False,
     skip_check: bool = False,
+    auto_commit: bool = False,
 ) -> tuple[bool, dict]:
     """Safely dry-run or serially merge team member branches into coordinator HEAD."""
     if strategy not in _VALID_STRATEGIES:
@@ -364,20 +384,24 @@ def merge_team_members(
     if running:
         return False, {"ok": False, "error": f"Cannot merge while member(s) are still running: {', '.join(running)}."}
 
-    # 5. Refuse dirty member worktrees (ignoring ephemeral `.claude/worktrees/` artifacts).
+    # 5. Inspect dirty member worktrees (ignoring ephemeral `.claude/worktrees/` artifacts).
     dirty_members: list[dict] = []
+    dirty_by_member: dict[str, dict] = {}
     for name, m in targets:
         wt = m.get("worktreePath")
         if wt and os.path.isdir(wt) and normalize_workspace(wt) != target_cwd:
             raw_wt_dirty = _git_uncommitted_files(wt)
             wt_dirty = {p for p in (raw_wt_dirty or set()) if not _is_ephemeral_worktree_artifact(p, wt)}
             if wt_dirty:
-                dirty_members.append({"member": name, "worktreePath": wt, "dirtyFiles": sorted(wt_dirty)})
-    if dirty_members:
+                entry = {"member": name, "worktreePath": wt, "dirtyFiles": sorted(wt_dirty)}
+                dirty_members.append(entry)
+                dirty_by_member[name] = entry
+    if dirty_members and not auto_commit:
         return False, {
             "ok": False,
             "error": "Refusing to merge member worktree(s) with uncommitted changes: "
-            + ", ".join(f"{d['member']} ({len(d['dirtyFiles'])} file(s))" for d in dirty_members),
+            + ", ".join(f"{d['member']} ({len(d['dirtyFiles'])} file(s))" for d in dirty_members)
+            + ". Commit them first or pass --auto-commit.",
             "dirtyMembers": dirty_members,
         }
 
@@ -395,9 +419,16 @@ def merge_team_members(
         for name, m in targets:
             branch = str(m["worktreeBranch"])
             info = _dry_run_branch(target_cwd, branch, strategy=strategy)
-            if info.get("canMerge") is False:
+            row = {"member": name, "branch": branch, **info}
+            if auto_commit and name in dirty_by_member:
+                row["wouldAutoCommit"] = True
+                row["dirtyFiles"] = dirty_by_member[name]["dirtyFiles"]
+                if row.get("alreadyMerged"):
+                    row["alreadyMerged"] = False
+                    row["note"] = "uncommitted worktree changes will be auto-committed before merge"
+            if row.get("canMerge") is False:
                 all_ok = False
-            dry_results.append({"member": name, "branch": branch, **info})
+            dry_results.append(row)
         return all_ok, {
             "ok": all_ok,
             "dryRun": True,
@@ -405,21 +436,39 @@ def merge_team_members(
             "results": dry_results,
         }
 
-    # Real serial merge.
+    # Real serial merge (per-member audited auto-commit runs right before merging that member
+    # so a failure on an earlier member never mutates later members' worktrees).
     results: list[dict] = []
     for name, m in targets:
         branch = str(m["worktreeBranch"])
+        member_ac_sha: str | None = None
+        if auto_commit and name in dirty_by_member:
+            ok_ac, sha, ac_err = _auto_commit_worktree(dirty_by_member[name]["worktreePath"], team_slug, name)
+            if not ok_ac:
+                return False, {
+                    "ok": False,
+                    "strategy": strategy,
+                    "failedMember": name,
+                    "results": results,
+                    "error": f"Auto-commit failed for member '{name}': {ac_err}",
+                }
+            member_ac_sha = sha
+
         anc = _run_git_text(target_cwd, ["merge-base", "--is-ancestor", branch, "HEAD"], timeout=10)
         if anc.returncode == 0:
             head_now = get_git_head(target_cwd)
             if not m.get("merged"):
                 _record_member_merged(team_dir, name, m.get("mergeCommit") or head_now)
-            results.append({
+            row = {
                 "member": name,
                 "branch": branch,
                 "action": "already-merged",
                 "mergeCommit": m.get("mergeCommit") or head_now,
-            })
+            }
+            if member_ac_sha is not None:
+                row["autoCommitted"] = True
+                row["autoCommitSha"] = member_ac_sha
+            results.append(row)
             continue
 
         if strategy == "merge":
@@ -433,12 +482,16 @@ def merge_team_members(
                     head_now = get_git_head(target_cwd)
                     if not m.get("merged"):
                         _record_member_merged(team_dir, name, m.get("mergeCommit") or head_now, strategy="squash")
-                    results.append({
+                    row = {
                         "member": name,
                         "branch": branch,
                         "action": "already-merged",
                         "mergeCommit": m.get("mergeCommit") or head_now,
-                    })
+                    }
+                    if member_ac_sha is not None:
+                        row["autoCommitted"] = True
+                        row["autoCommitSha"] = member_ac_sha
+                    results.append(row)
                     continue
                 msg = f"Squash team {team_slug}/{name} ({branch})"
                 proc = _run_git_text(target_cwd, ["commit", "-m", msg], timeout=30)
@@ -449,13 +502,17 @@ def merge_team_members(
             conflict_proc = _run_git_text(target_cwd, ["diff", "--name-only", "--diff-filter=U"], timeout=10)
             conflicts = [line.strip() for line in (conflict_proc.stdout or "").splitlines() if line.strip()]
             _abort_merge_if_needed(target_cwd)
-            results.append({
+            fail_row = {
                 "member": name,
                 "branch": branch,
                 "action": "conflict",
                 "conflicts": conflicts,
                 "error": (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:240],
-            })
+            }
+            if member_ac_sha is not None:
+                fail_row["autoCommitted"] = True
+                fail_row["autoCommitSha"] = member_ac_sha
+            results.append(fail_row)
             with contextlib.suppress(Exception):
                 post_board_message(team_dir, "coordinator", f"Merge conflict for @{name} ({branch}); aborted cleanly.")
             return False, {
@@ -471,12 +528,16 @@ def merge_team_members(
         _record_member_merged(team_dir, name, merge_commit, strategy=strategy)
         with contextlib.suppress(Exception):
             post_board_message(team_dir, "coordinator", f"Merged @{name} ({branch}) via {strategy} -> {(merge_commit or '')[:12]}.")
-        results.append({
+        row = {
             "member": name,
             "branch": branch,
             "action": strategy,
             "mergeCommit": merge_commit,
-        })
+        }
+        if member_ac_sha is not None:
+            row["autoCommitted"] = True
+            row["autoCommitSha"] = member_ac_sha
+        results.append(row)
 
     cleanup_report: dict | None = None
     if cleanup:

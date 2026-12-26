@@ -188,10 +188,11 @@ def find_dirty_worktrees(members: dict, target_cwd: str) -> list[dict]:
     return dirty
 
 
-def cleanup_clean_worktrees(members: dict, target_cwd: str) -> list[dict]:
-    """Unlock and remove clean member git worktrees (distinct from `target_cwd`).
+def cleanup_clean_worktrees(members: dict, target_cwd: str, *, force: bool = False) -> list[dict]:
+    """Unlock and remove member git worktrees (distinct from `target_cwd`).
 
-    Never removes worktrees with uncommitted changes.
+    When `force=False` (default), never removes worktrees with uncommitted changes.
+    When `force=True`, removes dirty worktrees with `git worktree remove --force`.
     """
     results: list[dict] = []
     seen_paths: set[str] = set()
@@ -206,7 +207,7 @@ def cleanup_clean_worktrees(members: dict, target_cwd: str) -> list[dict]:
             continue
         seen_paths.add(norm_wt)
         uncommitted = _git_uncommitted_files(wt)
-        if uncommitted is None or len(uncommitted) > 0:
+        if uncommitted is None or (len(uncommitted) > 0 and not force):
             results.append({
                 "member": name,
                 "worktreePath": wt,
@@ -223,8 +224,9 @@ def cleanup_clean_worktrees(members: dict, target_cwd: str) -> list[dict]:
                 capture_output=True,
                 timeout=10,
             )
+            rm_cmd = ["git", "worktree", "remove", "--force", wt] if force else ["git", "worktree", "remove", wt]
             proc = subprocess.run(
-                ["git", "worktree", "remove", wt],
+                rm_cmd,
                 cwd=target_cwd,
                 check=False,
                 capture_output=True,

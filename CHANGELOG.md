@@ -2,6 +2,20 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **Single-command declarative team fan-out (`claude-subagent team up <spec.json|->`)**: Initialize a workspace team and spawn all teammates in parallel (`--bg`) from a JSON file, inline JSON object, or stdin (`-`), with upfront atomic preflight validation (rejecting invalid slugs, duplicates, bad effort levels, or incompatible `--watch --json` before mutating state), `--dry-run`, `--wait`, and `--watch`.
+- **Zero-dependency live terminal dashboard (`claude-subagent team watch <team>`)**: Pure Python 3.9+ stdlib live dashboard refreshing member status, live activity parsed from worker log tails, elapsed timers, worktree branch labels, changed-file counts, and recent board posts—with TTY cursor restoration on `Ctrl+C`, `TERM=dumb` / non-TTY / `--once` single-frame fallback, and clean auto-exit once settled.
+- **Audited auto-commit merge (`claude-subagent team merge --auto-commit`)**: Opt-in per-member auto-commit of dirty worktrees *after* `team check` passes (never committing protected or out-of-scope edits, and never mutating later members' worktrees if an earlier member conflicts), with accurate `--dry-run` previews (`wouldAutoCommit`).
+- **Shell tab completion (`claude-subagent completion bash|zsh|fish`)**: Zero-dependency completion script generator covering all top-level commands, `team` subcommands, and key flags (verified with `bash -n` and `zsh -n`).
+- **Forced teardown of dirty locked worktrees (`team close --cleanup-worktrees --force`)**: Explicitly unlocks and removes dirty worktrees when both `--cleanup-worktrees` and `--force` are passed, while preserving the safe dirty-worktree guard by default.
+- **Refreshed 24s `v0.9.0` demo video & GIF**: Showcases `team up --watch`, live `team watch` dashboard, `team check` + `team diff --stat`, and `team merge --auto-commit --cleanup` from a real end-to-end run.
+
+### Fixed
+- Show expected `worktree-<team>-<member>` branch label in `team status` and `team watch` while a `-w` teammate is still running (instead of `shared`).
+- Hardened git inspection for unborn repos & richer telemetry hints (merged via PR `#3`).
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

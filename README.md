@@ -14,7 +14,7 @@ Works standalone with **native Claude Code** (`claude` in `PATH`)—no extra rou
 
 Built for **Antigravity**, **Codex**, **Cursor**, **Windsurf**, **Gemini CLI**, **OpenClaw**, and **Cline** with **zero permanent MCP server overhead** and **zero third-party Python dependencies**. (Claude Code already has built-in `Agent` subagents, so the Skill targets external orchestrators.)
 
-![claude-subagent v0.8.0 parallel worktree team demo](https://raw.githubusercontent.com/Luckycat133/claude-subagent/main/docs/assets/demo.gif)
+![claude-subagent v0.9.0 parallel worktree team demo](https://raw.githubusercontent.com/Luckycat133/claude-subagent/main/docs/assets/demo.gif)
 
 ```text
           +--------------------------------------------------+
@@ -42,7 +42,8 @@ Built for **Antigravity**, **Codex**, **Cursor**, **Windsurf**, **Gemini CLI**, 
 - **Fast, zero-dependency, native Claude Code out of the box**: ~45 ms cold CLI startup, zero daemon, zero third-party dependencies. Spawn with `claude-subagent "do X"`, `claude-subagent -C /repo -R "..."`, or `claude-subagent -w "..."` (or piped `stdin`). Inherits your interactive Claude Code MCP servers, Chrome setting, `CLAUDE.md`, plugins, LSPs, auto-memory, and effort by default—no extra flags required.
 - **Two multi-agent orchestration modes**:
   - **Native Claude Lead (`--agents`)**: Hand a multi-part goal to one Claude Code session with typed subagent definitions (`--agents <json-or-file>`) and automatic `--forward-subagent-text` progress streaming, letting Claude Code coordinate internal `Task`/`SendMessage`/`EnterWorktree`/`Workflow` workers natively.
-  - **Controlled Multi-Session Team (`claude-subagent team ...`)**: End-to-end parallel worktree control plane (`init`, `spawn -w --bg`, `send`, `logs`, `status`, `board`, `post`, `wait`, `check`, `diff`, `merge`, `stop`, `close`, `list`) with auto-named worktree branches (`<team>-<member>`), mixed models/providers, shared message board, integration contract audit (`--owns`, `--protect`, overlap detection), conflict-preflight dry-run (`team merge --dry-run`), serial audited merging, and zero-trace `--cleanup` teardown.
+  - **Controlled Multi-Session Team (`claude-subagent team ...`)**: End-to-end parallel worktree control plane (`init`, `up`, `spawn -w --bg`, `send`, `watch`, `logs`, `status`, `board`, `post`, `wait`, `check`, `diff`, `merge`, `stop`, `close`, `list`) with 1-command JSON spec fan-out (`team up --watch`), zero-dep live terminal dashboard (`team watch`), auto-named worktree branches (`<team>-<member>`), mixed models/providers, shared message board, integration contract audit (`--owns`, `--protect`, overlap detection), conflict-preflight dry-run (`team merge --dry-run`), audited `--auto-commit` serial merging, and zero-trace `--cleanup` teardown.
+- **Zero-dependency shell tab completion**: `claude-subagent completion bash|zsh|fish` generates instant completions for all top-level verbs, `team` subcommands, and flags.
 - **Target-workspace session binding (IDE-agnostic)**: Numbered sessions (`#1`, `#2`, `-c`, `send`, `fork`, `ps`, `show`, `stop`, `rm`) bind strictly to the target directory (`-C` / `--cwd` / `--workspace`) canonicalized via `realpath`. Works identically across every IDE without host-specific adapters (`ps --all` lists across workspaces; `ps --native` also queries `claude agents --json`).
 - **Native-style worker verbs & observability**: `send <id> "msg"`, `fork <id> "msg"`, `ps [--all] [--status S] [--limit N] [--sort recent|id] [--prune]`, `sessions prune [--all]`, `show <id>`, `stop <id>`, `rm <id>`, `models`, `doctor --json`, and structured `--json` output backed by real-time `stream-json` `stderr` progress.
 - **Flexible model selection with preserved default**: Keeps your persisted default route while supporting one-shot `-m <model>` overrides (`sonnet`/`opus`/`haiku`/`fable`/`claude-*` auto-route to native `claude`; other model IDs inherit your saved provider), `--provider <p>`, and `--fallback-model`.
@@ -135,16 +136,24 @@ claude-subagent -C /path/to/repo \
   --agents '{"scout":{"description":"Maps code","prompt":"Read-only scout"},"reviewer":{"description":"Audits diffs","prompt":"Independent reviewer"}}' \
   "Map auth entrypoints with scout, fix expired-token handling with tests, and have reviewer audit the diff."
 
-# Controlled multi-session team (parallel --bg worktrees, contract audit, diff, serial merge & cleanup):
-claude-subagent team init auth-fix -C /path/to/repo --goal "Fix 401 & docs" --protect pyproject.toml
-claude-subagent team spawn auth-fix backend "Fix 401 handler, run pytest tests/test_auth.py, and git commit" -C /path/to/repo -w --owns src/auth/,tests/test_auth.py --bg
-claude-subagent team spawn auth-fix docs "Update docs/auth.md and git commit" -C /path/to/repo -w --owns docs/auth.md --bg
-claude-subagent team wait auth-fix -C /path/to/repo
-claude-subagent team check auth-fix -C /path/to/repo           # verifies --protect, --owns & cross-member overlaps
-claude-subagent team diff auth-fix --stat -C /path/to/repo    # inspect every worktree diff in one command
-claude-subagent team merge auth-fix --dry-run -C /path/to/repo
-claude-subagent team merge auth-fix --cleanup -C /path/to/repo
+# Controlled multi-session team (1-command `team up --watch`, contract audit, diff, audited auto-commit merge & cleanup):
+claude-subagent team up - -C /path/to/repo --watch <<'EOF'
+{
+  "name": "auth-fix",
+  "goal": "Fix 401 & docs",
+  "protect": ["pyproject.toml"],
+  "members": [
+    {"name": "backend", "worktree": true, "owns": ["src/auth/", "tests/test_auth.py"], "prompt": "Fix 401 handler and run pytest tests/test_auth.py"},
+    {"name": "docs", "worktree": true, "owns": ["docs/auth.md"], "prompt": "Update docs/auth.md error contract"}
+  ]
+}
+EOF
+claude-subagent team check auth-fix -C /path/to/repo && claude-subagent team diff auth-fix --stat -C /path/to/repo
+claude-subagent team merge auth-fix --auto-commit --cleanup -C /path/to/repo
 claude-subagent team close auth-fix -C /path/to/repo
+
+# Optional shell tab completion:
+source <(claude-subagent completion zsh)   # or bash / fish
 
 # Inspect sessions, prune stale PIDs, follow up, fork, stop, or remove:
 claude-subagent ps -C /path/to/repo --native --status running --limit 10 --sort recent
@@ -166,7 +175,8 @@ claude-subagent rm 1 -C /path/to/repo
 | Command | Purpose | Key Flags |
 |---|---|---|
 | `claude-subagent [run] "<prompt>"` | Spawn worker or native Claude Lead in target workspace | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
-| `claude-subagent team <subcmd>` | Multi-session team control plane (`init`, `spawn`, `send`, `logs`, `status`, `board`, `post`, `wait`, `check`, `diff`, `merge`, `stop`, `close`, `list`) | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--stat`, `--strategy`, `--dry-run`, `--cleanup`, `--cleanup-worktrees`, `--force`, `--json` |
+| `claude-subagent team <subcmd>` | Multi-session team control plane (`init`, `up`, `spawn`, `send`, `watch`, `logs`, `status`, `board`, `post`, `wait`, `check`, `diff`, `merge`, `stop`, `close`, `list`) | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--watch`, `--once`, `--stat`, `--strategy`, `--dry-run`, `--auto-commit`, `--cleanup`, `--cleanup-worktrees`, `--force`, `--json` |
+| `claude-subagent completion <shell>` | Generate shell tab completion (`bash`, `zsh`, `fish`) | — |
 | `claude-subagent send <id> "<msg>"` | Resume numbered session `#id` (`reply`, `followup`, `resume`) | `-C`, `-m`, `--provider`, `--json`, `-q` |
 | `claude-subagent fork <id> "<msg>"` | Branch session `#id` into a new numbered session | `-C`, `-w`, `-m`, `--json`, `-q` |
 | `claude-subagent ps` | List workspace sessions (`list` alias) | `-C`, `--all`, `--native`, `--status running\|completed\|failed\|interrupted\|stopped`, `--limit N`, `--sort recent\|id`, `--prune`, `--json` |
@@ -187,7 +197,7 @@ For all execution flags (`--agent`, `--effort`, `--json-schema`, `--fallback-mod
 | `src/claude_subagent/` | Python CLI, parser, subcommands, session registry, Git worktree inspection, and telemetry (stdlib only) |
 | `src/claude_subagent/configuration.py` | Route configuration and executable discovery |
 | `src/claude_subagent/sessions.py` | Workspace session registry, lifecycle transitions, and display |
-| `src/claude_subagent/teams.py`, `team_store.py`, `team_audit.py`, `team_merge.py`, `team_worker.py`, `terminal_ui.py` | Zero-dependency multi-session Team Control Plane (state/board storage, contract audit, worktree diff & serial merge, worker lifecycle & TTY-safe styling) |
+| `src/claude_subagent/teams.py`, `team_store.py`, `team_audit.py`, `team_merge.py`, `team_up.py`, `team_watch.py`, `team_worker.py`, `terminal_ui.py`, `completion.py` | Zero-dependency Team Control Plane (storage, contract audit, worktree diff/auto-commit merge, 1-command `team up`, live `team watch`, worker lifecycle, TTY-safe styling & shell completion) |
 | `src/claude_subagent/file_storage.py`, `process_control.py` | Shared atomic persistence, file locks, and process-group shutdown |
 | `bin/claude-subagent` | Executable entrypoint |
 | `skills/claude-subagent/SKILL.md` | Universal Agent Skill (team/swarm planning, strong-vs-weak prompting, consent-first model tiering) |

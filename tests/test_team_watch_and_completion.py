@@ -1,0 +1,232 @@
+"""Offline tests for team_watch and completion modules."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from claude_subagent.completion import (
+    SUPPORTED_SHELLS,
+    generate_completion,
+    handle_completion,
+)
+from claude_subagent.team_watch import (
+    _extract_latest_activity,
+    _format_elapsed,
+    render_watch_frame,
+    run_team_watch,
+)
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+class _FakeTTYStream(io.StringIO):
+    def __init__(self, *, is_tty: bool = True):
+        super().__init__()
+        self._is_tty = is_tty
+
+    def isatty(self) -> bool:
+        return self._is_tty
+
+
+class TestFormatElapsed(unittest.TestCase):
+    def test_missing_or_invalid(self):
+        self.assertEqual(_format_elapsed(None, now_ts=1_700_000_000), "-")
+        self.assertEqual(_format_elapsed("", now_ts=1_700_000_000), "-")
+        self.assertEqual(_format_elapsed("not-a-timestamp", now_ts=1_700_000_000), "-")
+
+    def test_seconds_minutes_hours(self):
+        base_iso = "2026-12-26T01:00:00Z"
+        from datetime import datetime, timezone
+
+        base_ts = datetime(2026, 12, 26, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(_format_elapsed(base_iso, now_ts=base_ts + 12), "12s")
+        self.assertEqual(_format_elapsed(base_iso, now_ts=base_ts + 64), "1m04s")
+        self.assertEqual(_format_elapsed(base_iso, now_ts=base_ts + 3720), "1h02m")
+
+
+class TestExtractLatestActivity(unittest.TestCase):
+    def test_missing_or_empty(self):
+        self.assertEqual(_extract_latest_activity(None), "")
+        self.assertEqual(_extract_latest_activity("/nonexistent/path/log.txt"), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "empty.log")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n   \n")
+            self.assertEqual(_extract_latest_activity(path), "")
+
+    def test_strips_prefix_and_truncates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "worker.log")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("[claude-subagent worker]   first line\n")
+                f.write("[claude-subagent team/scout]   running   tests   " + ("x" * 100) + "\n")
+            out = _extract_latest_activity(path, max_len=30)
+            self.assertNotIn("[claude-subagent", out)
+            self.assertTrue(out.startswith("running tests"))
+            self.assertLessEqual(len(out), 30)
+
+
+class TestRenderWatchFrame(unittest.TestCase):
+    def test_plain_vs_color_and_spinner_ticks(self):
+        team = {
+            "name": "alpha",
+            "status": "active",
+            "baseHead": "1234567890abcdef",
+            "goal": "ship watch",
+            "updatedAt": "2026-12-26T01:00:00Z",
+            "members": {
+                "scout": {
+                    "name": "scout",
+                    "status": "running",
+                    "worktree": True,
+                    "changedFiles": ["a.py"],
+                    "merged": False,
+                },
+                "coder": {
+                    "name": "coder",
+                    "status": "done",
+                    "worktreeBranch": "feat/coder",
+                    "changedFiles": ["b.py", "c.py"],
+                    "merged": True,
+                    "lastReport": "all green",
+                },
+                "linter": {
+                    "name": "linter",
+                    "status": "failed",
+                    "changedFiles": [],
+                },
+            },
+        }
+        msgs = [{"seq": i, "sender": "coord", "text": f"msg {i}"} for i in range(1, 8)]
+
+        plain_0 = render_watch_frame(team, msgs, tick=0, color=False, now_ts=1_798_246_812)
+        plain_1 = render_watch_frame(team, msgs, tick=1, color=False, now_ts=1_798_246_812)
+        self.assertIsNone(_ANSI_RE.search(plain_0))
+        self.assertIn("⠋", plain_0)
+        self.assertIn("⠙", plain_1)
+        self.assertIn("✓", plain_0)
+        self.assertIn("✗", plain_0)
+        self.assertIn("worktree-scout", plain_0)
+        self.assertIn("merged", plain_0)
+        self.assertNotIn("#1 coord:", plain_0)
+        self.assertNotIn("#2 coord:", plain_0)
+        self.assertIn("#3 coord:", plain_0)
+        self.assertIn("#7 coord:", plain_0)
+
+        colored = render_watch_frame(team, msgs, tick=0, color=True, now_ts=1_798_246_812)
+        self.assertIsNotNone(_ANSI_RE.search(colored))
+
+
+class TestRunTeamWatch(unittest.TestCase):
+    def _make_team_dir(self, tmp: str, member_status: str = "done") -> str:
+        tdir = os.path.join(tmp, "team-alpha")
+        os.makedirs(tdir, exist_ok=True)
+        team = {
+            "name": "alpha",
+            "status": "active",
+            "baseHead": "abcdef123456",
+            "members": {
+                "w1": {
+                    "name": "w1",
+                    "status": member_status,
+                    "changedFiles": [],
+                }
+            },
+        }
+        with open(os.path.join(tdir, "team.json"), "w", encoding="utf-8") as f:
+            json.dump(team, f)
+        return tdir
+
+    def test_missing_team_returns_1(self):
+        buf = io.StringIO()
+        rc = run_team_watch("/nonexistent/team/dir", once=True, stream=buf)
+        self.assertEqual(rc, 1)
+
+    def test_once_and_non_tty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = self._make_team_dir(tmp, member_status="running")
+            buf = _FakeTTYStream(is_tty=False)
+            rc = run_team_watch(tdir, once=True, stream=buf)
+            self.assertEqual(rc, 0)
+            self.assertIn("alpha", buf.getvalue())
+
+    def test_tty_auto_exit_and_cursor_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = self._make_team_dir(tmp, member_status="done")
+            buf = _FakeTTYStream(is_tty=True)
+            with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=False):
+                rc = run_team_watch(tdir, interval=0.1, stream=buf)
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("\033[?25l", out)
+            self.assertIn("\033[?25h", out)
+            self.assertIn("\033[H\033[J", out)
+
+    def test_tty_keyboard_interrupt_restores_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = self._make_team_dir(tmp, member_status="running")
+            buf = _FakeTTYStream(is_tty=True)
+            with (
+                mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=False),
+                mock.patch("claude_subagent.team_watch.time.sleep", side_effect=KeyboardInterrupt),
+            ):
+                rc = run_team_watch(tdir, interval=0.1, keep_open=True, stream=buf)
+            self.assertEqual(rc, 0)
+            self.assertIn("\033[?25h", buf.getvalue())
+
+    def test_tty_timeout_returns_1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = self._make_team_dir(tmp, member_status="running")
+            buf = _FakeTTYStream(is_tty=True)
+            with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=False):
+                rc = run_team_watch(tdir, interval=0.1, keep_open=True, timeout=0.05, stream=buf)
+            self.assertEqual(rc, 1)
+            self.assertIn("\033[?25h", buf.getvalue())
+
+    def test_dumb_terminal_emits_no_cursor_escapes_and_shows_settled_footer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = self._make_team_dir(tmp, member_status="done")
+            buf = _FakeTTYStream(is_tty=True)
+            with mock.patch.dict(os.environ, {"TERM": "dumb", "NO_COLOR": "1"}, clear=False):
+                rc = run_team_watch(tdir, stream=buf)
+            out = buf.getvalue()
+            self.assertEqual(rc, 0)
+            self.assertNotIn("\033[?25l", out)
+            self.assertNotIn("\033[H", out)
+            self.assertIn("All members settled.", out)
+
+
+class TestCompletion(unittest.TestCase):
+    def test_supported_shells_and_scripts(self):
+        self.assertEqual(SUPPORTED_SHELLS, ("bash", "zsh", "fish"))
+        top_cmds = (
+            "run", "team", "send", "reply", "followup", "resume", "fork", "ps",
+            "list", "show", "stop", "rm", "close", "clear", "sessions", "models",
+            "doctor", "setup", "config", "completion",
+        )
+        team_subs = (
+            "init", "up", "spawn", "send", "watch", "status", "logs", "board",
+            "post", "wait", "check", "diff", "merge", "stop", "close", "list",
+        )
+        for shell in SUPPORTED_SHELLS:
+            script = generate_completion(shell)
+            for cmd in top_cmds:
+                self.assertIn(cmd, script, f"{cmd} missing from {shell}")
+            for sub in team_subs:
+                self.assertIn(sub, script, f"team {sub} missing from {shell}")
+
+    def test_invalid_shell_raises(self):
+        with self.assertRaises(ValueError):
+            generate_completion("powershell")
+
+    def test_handle_completion_cli(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = handle_completion(["bash"])
+        self.assertEqual(rc, 0)
+        self.assertIn("claude-subagent", buf.getvalue())
