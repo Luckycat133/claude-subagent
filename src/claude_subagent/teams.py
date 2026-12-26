@@ -54,6 +54,7 @@ from .team_store import (
     reset_board_file,
     validate_team_identifier,
 )
+from .team_ui import run_team_ui
 from .team_up import load_team_spec, run_team_up
 from .team_watch import run_team_watch
 from .team_worker import (
@@ -1051,6 +1052,25 @@ def _cmd_watch(argv: list) -> int:
     )
 
 
+def _cmd_ui(argv: list) -> int:
+    parser = argparse.ArgumentParser(prog="claude-subagent team ui", description="Launch local Web Kanban Board for workspace teams.")
+    parser.add_argument("team", nargs="?", default=None, help="Optional default team name to open")
+    parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
+    parser.add_argument("--port", type=int, default=0, help="Localhost port (default: 0 for auto)")
+    parser.add_argument("--no-open", action="store_true", help="Do not auto-open browser")
+    args = parser.parse_args(argv)
+    if args.port < 0 or args.port > 65535:
+        from . import cli
+        return cli._print_cli_error("Error: --port must be between 0 and 65535.", as_json=False)
+    if args.team:
+        try:
+            args.team = validate_team_identifier(args.team, label="team name")
+        except ValueError as exc:
+            from . import cli
+            return cli._print_cli_error(f"Error: {exc}", as_json=False)
+    return run_team_ui(args.cwd, team_name=args.team, port=args.port, open_browser=not args.no_open)
+
+
 def _cmd_up(argv: list) -> int:
     from . import cli
 
@@ -1103,6 +1123,7 @@ def handle_team(argv: list) -> int:
         "merge": _cmd_merge,
         "stop": _cmd_stop,
         "close": _cmd_close,
+        "ui": _cmd_ui,
         "_worker": _cmd_worker,
     }
     if not argv or argv[0] in ("-h", "--help"):
@@ -1114,6 +1135,7 @@ def handle_team(argv: list) -> int:
             "  spawn <team> <member> \"<brief>\" [-w] [--owns ...] [--bg]  Spawn a named teammate\n"
             "  send <team> <member> \"<message>\" [--bg]               Resume a teammate's session\n"
             "  watch <team> [-C dir] [--once] [--interval 0.5]        Live terminal dashboard for a team\n"
+            "  ui [team] [-C dir] [--port 0] [--no-open]              Launch local Web Kanban Board\n"
             "  status <team> [-C dir] [--json]                        Show live roster, diff counts & report preview\n"
             "  logs <team> <member> [--raw] [--tail N] [--json]       Inspect a teammate's report & background log\n"
             "  board <team> [--since N] [--limit N]                   Read shared message board\n"

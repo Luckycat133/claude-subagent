@@ -46,6 +46,7 @@ TEAM_SUBCOMMANDS = (
     "stop",
     "close",
     "list",
+    "ui",
 )
 
 KEY_FLAGS = (
@@ -90,6 +91,8 @@ KEY_FLAGS = (
     "--owns",
     "--goal",
     "--replace",
+    "--port",
+    "--no-open",
     "-h",
     "--help",
     "--version",

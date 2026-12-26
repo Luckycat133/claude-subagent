@@ -2,6 +2,13 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.10.0] - 2026-12-26
+
+### Added
+- **Zero-dependency local Web Collaboration Kanban Board (`claude-subagent team ui [team] [-C dir] [--port 0] [--no-open]`)**: Pure Python 3.9+ stdlib `ThreadingHTTPServer` bound strictly to `127.0.0.1` with zero external CDN URLs, dark-glass 4-column Kanban (`Running`, `Done`, `Merged`, `Failed / Stopped`), live Integration Contract audit banner, click-to-inspect right drawer (`Report`, `Live Logs`, syntax-colored `Unified Diff`), interactive Shared Message Board (`@mention` pills + `Post as coordinator`), `Stop Member`, and persistent `Merge Dry-Run` status feedback.
+- **Upgraded interactive terminal collaboration board (`claude-subagent team watch <team>`)**: Adaptive Unicode box-drawn multi-panel TUI with visual progress bar, live `AUDIT: CLEAN` / `VIOLATIONS` badge, cyan `@mention` highlighting, full East Asian / CJK display-width box alignment, and non-blocking TTY hotkeys (`j`/`k` select member, `l` logs drawer, `d` diffstat drawer, `c` contract details, `r` refresh, `q` quit) while preserving `TERM=dumb`, `--once`, and non-TTY safety.
+- **Security & resilience hardening**: Per-launch `X-CS-Token` CSRF guard, strict `Host` (DNS-rebinding) and `Origin` allowlists (`403`), `Content-Length` / `Transfer-Encoding` framing guards (`400`/`413`), encoded-slash path rejection (`400`), zero `innerHTML` DOM rendering, socket timeouts, port-in-use `OSError` reporting, and `completion` support for `team ui`, `--port`, and `--no-open`.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

@@ -17,6 +17,8 @@ from claude_subagent.completion import (
 from claude_subagent.team_watch import (
     _extract_latest_activity,
     _format_elapsed,
+    _handle_watch_key,
+    _visible_len,
     render_watch_frame,
     run_team_watch,
 )
@@ -120,6 +122,115 @@ class TestRenderWatchFrame(unittest.TestCase):
 
         colored = render_watch_frame(team, msgs, tick=0, color=True, now_ts=1_798_246_812)
         self.assertIsNotNone(_ANSI_RE.search(colored))
+
+    def test_box_header_progress_bar_and_contract_badges(self):
+        team = {
+            "name": "beta",
+            "status": "active",
+            "baseHead": "abcdef123456",
+            "goal": "ship board",
+            "protectedPaths": ["AGENTS.md"],
+            "members": {
+                "a": {"name": "a", "status": "done"},
+                "b": {"name": "b", "status": "running"},
+                "c": {"name": "c", "status": "failed"},
+            },
+        }
+        clean_frame = render_watch_frame(
+            team,
+            [],
+            color=False,
+            audit_report={"violations": []},
+        )
+        self.assertIn("╭─", clean_frame)
+        self.assertIn("╰─", clean_frame)
+        self.assertIn("1/3 done · 1 running · 1 failed", clean_frame)
+        self.assertIn("AUDIT: CLEAN", clean_frame)
+        self.assertIn("Protected: AGENTS.md", clean_frame)
+
+        viol_frame = render_watch_frame(
+            team,
+            [],
+            color=False,
+            audit_report={"violations": [{"member": "b", "rule": "scope"}]},
+        )
+        self.assertIn("AUDIT: 1 VIOLATION", viol_frame)
+        self.assertIsNone(_ANSI_RE.search(viol_frame))
+
+    def test_mention_highlighting_and_inspector_drawer(self):
+        team = {
+            "name": "gamma",
+            "status": "active",
+            "members": {
+                "backend": {"name": "backend", "role": "api", "status": "running", "owns": ["src/api.py"]},
+                "frontend": {"name": "frontend", "role": "ui", "status": "done"},
+            },
+        }
+        msgs = [{"seq": 1, "sender": "coord", "text": "ping @backend about schema"}]
+        colored = render_watch_frame(
+            team,
+            msgs,
+            color=True,
+            selected_idx=0,
+            drawer="logs",
+            drawer_lines=["line 1", "line 2"],
+            interactive=True,
+        )
+        self.assertIn("\033[36m@backend\033[0m", colored)
+        self.assertIn("▸", colored)
+        self.assertIn("Logs: @backend", colored)
+        self.assertIn("line 1", colored)
+        self.assertIn("j/k select", colored)
+
+        plain = render_watch_frame(
+            team,
+            msgs,
+            color=False,
+            selected_idx=1,
+            drawer="diff",
+            drawer_lines=[" src/ui.py | 4 ++--"],
+        )
+        self.assertIsNone(_ANSI_RE.search(plain))
+        self.assertIn("Diffstat: @frontend", plain)
+
+        check_frame = render_watch_frame(
+            team,
+            msgs,
+            color=False,
+            drawer="check",
+            drawer_lines=["CLEAN — no contract violations detected."],
+        )
+        self.assertIn("Contract Audit", check_frame)
+
+    def test_cjk_alignment_and_empty_roster_drawer(self):
+        team = {
+            "name": "cjk-team",
+            "status": "active",
+            "baseHead": "abcdef123456",
+            "goal": "修复认证模块",
+            "members": {},
+        }
+        msgs = [{"seq": 1, "sender": "coord", "text": "修复认证模块完成 @backend"}]  # noqa: E501
+        frame = render_watch_frame(team, msgs, color=False, width=88, drawer="logs", drawer_lines=[])
+        self.assertIn("Logs: (no members)", frame)
+        for line in frame.splitlines()[:-1]:
+            self.assertEqual(_visible_len(line), 88, f"Misaligned line: {line!r}")
+
+    def test_handle_watch_key_transitions(self):
+        idx, drawer, refresh, quit_flag = _handle_watch_key("j", selected_idx=0, member_count=3, drawer=None)
+        self.assertEqual((idx, drawer, refresh, quit_flag), (1, None, False, False))
+        idx, drawer, refresh, quit_flag = _handle_watch_key("k", selected_idx=0, member_count=3, drawer=None)
+        self.assertEqual((idx, drawer, refresh, quit_flag), (2, None, False, False))
+        idx, drawer, refresh, quit_flag = _handle_watch_key("l", selected_idx=2, member_count=3, drawer=None)
+        self.assertEqual((idx, drawer, refresh, quit_flag), (2, "logs", True, False))
+        idx, drawer, refresh, quit_flag = _handle_watch_key("l", selected_idx=2, member_count=3, drawer="logs")
+        self.assertEqual((idx, drawer, refresh, quit_flag), (2, None, True, False))
+        idx, drawer, refresh, quit_flag = _handle_watch_key("d", selected_idx=2, member_count=3, drawer=None)
+        self.assertEqual((idx, drawer, refresh, quit_flag), (2, "diff", True, False))
+        idx, drawer, refresh, quit_flag = _handle_watch_key("c", selected_idx=2, member_count=3, drawer=None)
+        self.assertEqual((idx, drawer, refresh, quit_flag), (2, "check", True, False))
+        idx, drawer, refresh, quit_flag = _handle_watch_key("q", selected_idx=2, member_count=3, drawer="check")
+        self.assertEqual((idx, drawer, refresh, quit_flag), (2, "check", False, True))
 
 
 class TestRunTeamWatch(unittest.TestCase):

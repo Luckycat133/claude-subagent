@@ -13,7 +13,7 @@ Subagents trade 5–15× token spend and coordination latency for clean context,
 1. **Work directly** — quick lookups, 1–3 file edits, or tightly coupled sequential steps.
 2. **Single subagent** — shield your context from wide exploration (`--readonly`), noisy test-fix loops, or one isolated feature (`-w`).
 3. **Native Claude Lead (`--agents`)** — hand a multi-part goal to one Claude Code session so it natively coordinates internal `Task`, `SendMessage`, `ListAgents`, `EnterWorktree`, and `Workflow` tools itself (`--forward-subagent-text` is enabled automatically with `--agents` so nested progress streams to stderr). Best when everything runs on Claude Code without cross-provider routing or external merge gates.
-4. **Controlled multi-session team (`claude-subagent team ...`)** — spawn independent numbered sessions under your own control (individually via `team spawn` or in one call via `team up <spec.json|->`) when you need explicit file-ownership contracts (`--owns`, `--protect`, `team check`), mixed models/providers, parallel `--bg` fan-out (`team wait` / live `team watch`), member log & diff inspection (`team logs`, `team diff`), a shared message board (`team board` / `post`), or guarded serial merges (`team merge --auto-commit --cleanup`).
+4. **Controlled multi-session team (`claude-subagent team ...`)** — spawn independent numbered sessions under your own control (individually via `team spawn` or in one call via `team up <spec.json|->`) when you need explicit file-ownership contracts (`--owns`, `--protect`, `team check`), mixed models/providers, parallel `--bg` fan-out (`team wait`, interactive `team watch` TUI, or local Web Kanban Board via `team ui`), member log & diff inspection (`team logs`, `team diff`), a shared message board (`team board` / `post`), or guarded serial merges (`team merge --auto-commit --cleanup`).
 
 ```bash
 # Single subagent / resume:
@@ -29,7 +29,7 @@ claude-subagent -C /repo --agents '{"scout":{"description":"Maps code","prompt":
 claude-subagent team init auth-fix -C /repo --goal "Fix 401 & refresh races" --protect pyproject.toml
 claude-subagent team spawn auth-fix backend "Fix 401 handler and run pytest tests/test_auth.py" -C /repo -w --owns src/auth/,tests/test_auth.py --bg
 claude-subagent team spawn auth-fix reviewer "Audit auth error paths" -C /repo --readonly --bg
-claude-subagent team wait auth-fix -C /repo    # or interactive `team watch auth-fix -C /repo`
+claude-subagent team wait auth-fix -C /repo    # or interactive `team watch` / Web Kanban `team ui auth-fix -C /repo`
 claude-subagent team check auth-fix -C /repo   # verifies ownership, protected files & cross-member overlaps
 claude-subagent team diff auth-fix --stat -C /repo && claude-subagent team merge auth-fix --auto-commit --cleanup -C /repo
 ```
