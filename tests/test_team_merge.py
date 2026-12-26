@@ -137,7 +137,7 @@ class TestTeamDiffAndMerge(unittest.TestCase):
         self.assertEqual(rc, 0)
         tdir = get_team_dir(repo, "demo")
         tpath = os.path.join(tdir, "team.json")
-        with open(tpath, "r", encoding="utf-8") as f:
+        with open(tpath, encoding="utf-8") as f:
             team = json.load(f)
         team["members"] = {
             "a": {
@@ -210,7 +210,7 @@ class TestTeamDiffAndMerge(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(repo, "feat_b.py")))
 
         # Check persisted metadata & board post
-        with open(tpath, "r", encoding="utf-8") as f:
+        with open(tpath, encoding="utf-8") as f:
             team_after = json.load(f)
         self.assertTrue(team_after["members"]["a"]["merged"])
         self.assertTrue(team_after["members"]["b"]["merged"])
