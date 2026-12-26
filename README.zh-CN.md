@@ -23,7 +23,8 @@
 - **极速、零依赖、开箱即用的原生 Claude Code 体验**：约 45 ms 冷启动、零常驻守护进程、零第三方依赖。支持 `claude-subagent "做 X"`、`claude-subagent -C /repo -R "..."`、`claude-subagent -w "..."` 或管道 `stdin` 传参；默认完整继承手开交互式 Claude Code 的 MCP、Chrome、插件、`CLAUDE.md`、LSP、记忆与思考深度，无需额外配置参数。
 - **双模式多 Agent 团队编排（原生带队 + 多会话受控团队）**：
   - **Claude 原生带队模式（`--agents`）**：把复杂目标和角色定义（`--agents <json|file>`）交给单个 Claude Code Lead，由其原生调用内部 `Task`/`SendMessage`/`EnterWorktree`/`Workflow` 自动决定单干还是拆队并行，并自动开启 `--forward-subagent-text` 透传嵌套进度。
-  - **多会话受控团队模式（`claude-subagent team ...`）**：纯标准库端到端并行控制面（`init`/`up`/`spawn -w --bg`/`send`/`watch`/`ui`/`logs`/`status`/`board`/`post`/`wait`/`check`/`diff`/`merge`/`stop`/`close`/`list`），支持单命令声明式起队（`team up --watch`）、交互式终端多面板看板（`team watch` 支持 `j`/`k`/`l`/`d`/`c`/`r`/`q` 快捷键、进度条、实时契约审计徽章与中文宽字符对齐）、零依赖本地 Web 协作看板（`team ui`，仅绑定 `127.0.0.1`，四列看板 + 实时 Logs/Diff 抽屉 + 交互式共享留言板 + Merge Dry-Run）、裸 `-w` 自动按 `<team>-<member>` 命名独立分支、合并前契约审计（`--owns` / `--protect` / `team check`）、一键看分支变更（`team diff`）以及审计后自动提交合并（`team merge --auto-commit --cleanup`）。
+  - **多会话受控团队模式（`claude-subagent team ...`）**：纯标准库端到端并行控制面（`init`/`up`/`spawn -w --bg`/`send`/`watch`/`logs`/`status`/`board`/`post`/`wait`/`check`/`diff`/`merge`/`stop`/`close`/`list`），支持单命令声明式起队（`team up --watch`）、裸 `-w` 自动按 `<team>-<member>` 命名独立分支、合并前契约审计（`--owns` / `--protect` / `team check`）、一键看分支变更（`team diff`）以及审计后自动提交合并（`team merge --auto-commit --cleanup`）。
+- **零依赖人类监控界面（`tui` 与 `webui`）**：直接运行 `claude-subagent tui` 打开交互式终端看板（`j`/`k`/`l`/`d`/`c`/`r`/`q` 快捷键、进度条、实时契约徽章与中文宽字符对齐），或运行 `claude-subagent webui`（别名 `dashboard`）打开仅监听 `127.0.0.1` 的深色毛玻璃 Web 看板，跨工作区查看团队与所有实时子代理（Live Workers）。
 - **零依赖 Shell 补全**：`claude-subagent completion bash|zsh|fish` 一键生成全命令与 `team` 子命令补全脚本。
 - **目标文件夹（Workspace）会话绑定（全 IDE 通用）**：`#1`、`#2`、`-c`、`send`、`fork`、`ps`、`show`、`stop`、`rm` 严格绑定到指定目标目录（`-C` / `--cwd` / `--workspace`，经 `realpath` 规范化），不依赖宿主 IDE 环境变量，所有客户端行为一致（`ps --all` 可跨工作区列出全部会话，`ps --native` 可同屏查看原生 `claude agents --json` 会话）。
 - **原生风格动词 & 可观测性**：提供 `send <id> "消息"`、`fork <id> "消息"`、`ps [--all] [--status S] [--limit N] [--sort recent|id] [--prune]`、`sessions prune [--all]`、`show <id>`、`stop <id>`、`rm <id>`、`models`、`doctor --json` 与 `--json` 结构化信封；执行过程通过 `stream-json` 向 `stderr` 输出实时进度。
@@ -122,7 +123,8 @@ claude-subagent team init auth-fix -C /path/to/repo --goal "修复 401 与文档
 claude-subagent team spawn auth-fix backend "修复 401 处理、跑 pytest tests/test_auth.py 并 git commit" -C /path/to/repo -w --owns src/auth/,tests/test_auth.py --bg
 claude-subagent team spawn auth-fix docs "同步更新 docs/auth.md 并 git commit" -C /path/to/repo -w --owns docs/auth.md --bg
 claude-subagent team wait auth-fix -C /path/to/repo
-claude-subagent ui                                           # 任意目录零参数打开本地 Web 协作看板（聚合团队与所有实时子代理）
+claude-subagent tui                                          # 打开交互式终端看板（自动选中活跃团队）
+claude-subagent webui                                        # 打开本地浏览器 Web 看板（别名 dashboard，127.0.0.1）
 claude-subagent team check auth-fix -C /path/to/repo          # 检查 --protect、--owns 与跨成员文件重叠
 claude-subagent team diff auth-fix --stat -C /path/to/repo   # 一键查看各 worktree 分支 diffstat
 claude-subagent team merge auth-fix --dry-run -C /path/to/repo
@@ -149,8 +151,9 @@ claude-subagent rm 1 -C /path/to/repo
 | 命令 | 用途 | 常用参数 |
 |---|---|---|
 | `claude-subagent [run] "<prompt>"` | 在目标工作区启动子代理或原生 Claude Lead | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
-| `claude-subagent ui [team]` | 零参数打开本地 Web 协作看板（跨工作区团队 + Live Workers 实时视图） | `-C`, `--port`, `--no-open` |
-| `claude-subagent team <subcmd>` | 多会话团队控制面（`init`/`up`/`spawn`/`send`/`watch`/`ui`/`logs`/`status`/`board`/`post`/`wait`/`check`/`diff`/`merge`/`stop`/`close`/`list`） | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--watch`, `--once`, `--port`, `--no-open`, `--stat`, `--strategy`, `--dry-run`, `--auto-commit`, `--cleanup`, `--cleanup-worktrees`, `--force`, `--json` |
+| `claude-subagent tui [team]` | 交互式终端监控界面（TUI，自动选中活跃团队） | `-C`, `--once`, `--interval`, `--keep-open`, `--timeout` |
+| `claude-subagent webui [team]` | 本地浏览器 Web 看板（别名 `dashboard`，跨工作区团队 + Live Workers） | `-C`, `--port`, `--no-open` |
+| `claude-subagent team <subcmd>` | 多会话团队控制面（`init`/`up`/`spawn`/`send`/`watch`/`logs`/`status`/`board`/`post`/`wait`/`check`/`diff`/`merge`/`stop`/`close`/`list`） | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--watch`, `--once`, `--stat`, `--strategy`, `--dry-run`, `--auto-commit`, `--cleanup`, `--cleanup-worktrees`, `--force`, `--json` |
 | `claude-subagent completion <shell>` | 生成 Shell 补全脚本（`bash`/`zsh`/`fish`） | — |
 | `claude-subagent send <id> "<msg>"` | 续接编号会话 `#id`（别名 `reply`, `followup`, `resume`） | `-C`, `-m`, `--provider`, `--json`, `-q` |
 | `claude-subagent fork <id> "<msg>"` | 从会话 `#id` 分叉出新编号会话 | `-C`, `-w`, `-m`, `--json`, `-q` |

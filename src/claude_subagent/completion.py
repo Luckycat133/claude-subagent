@@ -27,7 +27,9 @@ TOP_LEVEL_COMMANDS = (
     "setup",
     "config",
     "completion",
-    "ui",
+    "tui",
+    "webui",
+    "dashboard",
 )
 
 TEAM_SUBCOMMANDS = (
@@ -47,7 +49,6 @@ TEAM_SUBCOMMANDS = (
     "stop",
     "close",
     "list",
-    "ui",
 )
 
 KEY_FLAGS = (

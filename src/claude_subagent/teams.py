@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -1039,9 +1040,10 @@ def _cmd_watch(argv: list) -> int:
 
     target_cwd = normalize_workspace(args.cwd)
     team_name = args.team
+    resolved_tdir: str | None = None
     if not team_name:
         ws_dir = _workspace_teams_dir(target_cwd)
-        candidates: list[tuple[int, str, str]] = []
+        candidates: list[tuple[int, str, str, str]] = []
         if os.path.isdir(ws_dir):
             with contextlib.suppress(OSError):
                 for entry in os.listdir(ws_dir):
@@ -1057,24 +1059,58 @@ def _cmd_watch(argv: list) -> int:
                         continue
                     active_rank = 0 if data.get("status") == "active" else 1
                     updated_at = str(data.get("updatedAt") or "")
-                    candidates.append((active_rank, updated_at, slug))
+                    candidates.append((active_rank, updated_at, slug, tdir))
         if not candidates:
-            sys.stderr.write(
-                f"No teams found in {target_cwd}. Ask your coordinator AI to start a task, or run `claude-subagent ui` to view all workspaces & live workers.\n"
-            )
-            return 1
-        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=False)
-        active_cands = [c for c in candidates if c[0] == 0]
-        pool = active_cands if active_cands else candidates
-        pool.sort(key=lambda item: (item[1], item[2]), reverse=True)
-        team_name = pool[0][2]
+            root = _teams_root_dir()
+            cross_ws: list[tuple[str, str, str]] = []
+            if os.path.isdir(root):
+                root_real = os.path.realpath(root)
+                with contextlib.suppress(OSError):
+                    for ws_entry in os.listdir(root):
+                        if not re.fullmatch(r"[0-9a-f]{16}", ws_entry):
+                            continue
+                        ws_path = os.path.join(root, ws_entry)
+                        if not os.path.isdir(ws_path):
+                            continue
+                        for entry in os.listdir(ws_path):
+                            tdir = os.path.join(ws_path, entry)
+                            if not os.path.isdir(tdir):
+                                continue
+                            tdir_real = os.path.realpath(tdir)
+                            if os.path.commonpath([root_real, tdir_real]) != root_real:
+                                continue
+                            try:
+                                slug = validate_team_identifier(entry, label="team name")
+                            except ValueError:
+                                continue
+                            data = reconcile_team_state(tdir)
+                            if not data or data.get("status") != "active":
+                                continue
+                            updated_at = str(data.get("updatedAt") or "")
+                            cross_ws.append((updated_at, slug, tdir))
+            if not cross_ws:
+                sys.stderr.write(
+                    "No active teams found. Run `claude-subagent webui` to view all recent workers, or `claude-subagent ps --all`.\n"
+                )
+                return 1
+            cross_ws.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            team_name, resolved_tdir = cross_ws[0][1], cross_ws[0][2]
+        else:
+            active_cands = [c for c in candidates if c[0] == 0]
+            pool = active_cands if active_cands else candidates
+            pool.sort(key=lambda item: (item[1], item[2]), reverse=True)
+            team_name, resolved_tdir = pool[0][2], pool[0][3]
 
-    _, _, _, team_dir, _, err_rc = _resolve_team_request(
-        target_cwd, team_name, as_json=False, reconcile=False, require_active=False
-    )
-    if err_rc is not None:
-        return err_rc
-    assert team_dir is not None
+    if resolved_tdir is not None:
+        team_dir = resolved_tdir
+    else:
+        assert team_name is not None
+        _, _, _, team_dir, _, err_rc = _resolve_team_request(
+            target_cwd, team_name, as_json=False, reconcile=False, require_active=False
+        )
+        if err_rc is not None:
+            return err_rc
+        assert team_dir is not None
     return run_team_watch(
         team_dir,
         interval=args.interval,
@@ -1084,8 +1120,8 @@ def _cmd_watch(argv: list) -> int:
     )
 
 
-def _cmd_ui(argv: list) -> int:
-    parser = argparse.ArgumentParser(prog="claude-subagent team ui", description="Launch local Web Kanban Board for workspace teams.")
+def _cmd_webui(argv: list) -> int:
+    parser = argparse.ArgumentParser(prog="claude-subagent webui", description="Launch local Web UI Kanban board for workspace teams & live workers.")
     parser.add_argument("team", nargs="?", default=None, help="Optional default team name to open")
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--port", type=int, default=0, help="Localhost port (default: 0 for auto)")
@@ -1155,7 +1191,6 @@ def handle_team(argv: list) -> int:
         "merge": _cmd_merge,
         "stop": _cmd_stop,
         "close": _cmd_close,
-        "ui": _cmd_ui,
         "_worker": _cmd_worker,
     }
     if not argv or argv[0] in ("-h", "--help"):
@@ -1167,7 +1202,6 @@ def handle_team(argv: list) -> int:
             "  spawn <team> <member> \"<brief>\" [-w] [--owns ...] [--bg]  Spawn a named teammate\n"
             "  send <team> <member> \"<message>\" [--bg]               Resume a teammate's session\n"
             "  watch <team> [-C dir] [--once] [--interval 0.5]        Live terminal dashboard for a team\n"
-            "  ui [team] [-C dir] [--port 0] [--no-open]              Launch local Web Kanban Board\n"
             "  status <team> [-C dir] [--json]                        Show live roster, diff counts & report preview\n"
             "  logs <team> <member> [--raw] [--tail N] [--json]       Inspect a teammate's report & background log\n"
             "  board <team> [--since N] [--limit N]                   Read shared message board\n"

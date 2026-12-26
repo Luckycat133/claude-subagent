@@ -2,6 +2,12 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.11.0] - 2026-12-26
+
+### Changed
+- **OpenClaw-style human interface commands (`tui` & `webui` / `dashboard`)**: Replaced the vague `ui` / `team ui` command with explicit zero-arg human-facing verbs: `claude-subagent tui` (interactive terminal UI with cross-workspace active-team auto-discovery) and `claude-subagent webui` (alias `claude-subagent dashboard`, zero-dep localhost Web UI showing teams + Live Workers across workspaces).
+- **Lean, unbiased Agent Skill (`skills/claude-subagent/SKILL.md`)**: Removed human-only UI mentions (`tui`/`webui`/`watch`) and reactive overfitted rules from `SKILL.md`, and moved multi-line `team` recipes to `references/recipes-and-flags.md` so host agents stay biased toward the lightest mode that fits (direct work -> single subagent -> native Claude `--agents` lead -> optional `team`).
+
 ## [0.10.1] - 2026-12-26
 
 ### Added

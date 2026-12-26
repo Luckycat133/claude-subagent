@@ -63,10 +63,12 @@ class TestTeamUI(unittest.TestCase):
             proc = subprocess.run([node, "--check", "-"], input=js_code.encode("utf-8"), capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
 
-    def test_completion_includes_ui_and_flags(self):
+    def test_completion_includes_webui_and_flags(self):
         for shell in ("bash", "zsh", "fish"):
             script = generate_completion(shell)
-            self.assertIn("ui", script)
+            self.assertIn("tui", script)
+            self.assertIn("webui", script)
+            self.assertIn("dashboard", script)
             if shell == "fish":
                 self.assertIn("-l 'port'", script)
                 self.assertIn("-l 'no-open'", script)
@@ -211,12 +213,16 @@ class TestTeamUI(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             run_mock.assert_not_called()
 
-    def test_top_level_cli_ui_shortcut_and_sessions_cross_ws(self):
+    def test_top_level_cli_webui_and_dashboard_shortcut_and_sessions_cross_ws(self):
         from claude_subagent import cli
         from claude_subagent.sessions import record_session
 
         with self.assertRaises(SystemExit) as ctx:
-            cli.main(["ui", "--port", "99999"])
+            cli.main(["webui", "--port", "99999"])
+        self.assertNotEqual(ctx.exception.code, 0)
+
+        with self.assertRaises(SystemExit) as ctx:
+            cli.main(["dashboard", "--port", "99999"])
         self.assertNotEqual(ctx.exception.code, 0)
 
         with tempfile.TemporaryDirectory() as tmp:

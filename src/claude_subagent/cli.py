@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from . import __version__  # noqa: F401
+from . import __version__, teams  # noqa: F401
 from .cli_parser import (
     DELEGATION_MODES,
     FOLLOWUP_VERBS,
@@ -389,7 +389,7 @@ def build_command(
 
 
 _DISPATCH_VERBS = frozenset({
-    "setup", "config", "models", "doctor", "sessions", "team", "ui", "completion",
+    "setup", "config", "models", "doctor", "sessions", "team", "tui", "webui", "dashboard", "completion",
     "list", "ps", "clear", "show", "stop", "rm", "close",
     "run", *FOLLOWUP_VERBS,
 })
@@ -467,7 +467,9 @@ def main(argv=None):
         "doctor": handle_doctor,
         "sessions": handle_sessions,
         "team": handle_team,
-        "ui": lambda argv: handle_team(["ui", *argv]),
+        "tui": lambda argv: handle_team(["watch", *argv]),
+        "webui": lambda argv: teams._cmd_webui(argv),
+        "dashboard": lambda argv: teams._cmd_webui(argv),
         "completion": handle_completion,
     }
     if verb in direct_handlers:

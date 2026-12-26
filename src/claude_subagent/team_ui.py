@@ -1079,9 +1079,9 @@ def run_team_ui(
     try:
         server, url, _token = create_team_ui_server(cwd, team_name=team_name, host="127.0.0.1", port=port)
     except OSError as exc:
-        sys.stderr.write(f"Error: failed to bind Team Kanban UI on 127.0.0.1:{port}: {exc}\n")
+        sys.stderr.write(f"Error: failed to bind Web UI on 127.0.0.1:{port}: {exc}\n")
         return 1
-    sys.stdout.write(f"Team Kanban UI listening at {url} (Ctrl-C to stop)\n")
+    sys.stdout.write(f"Web UI listening at {url} (Ctrl-C to stop)\n")
     sys.stdout.flush()
     if open_browser:
         threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
