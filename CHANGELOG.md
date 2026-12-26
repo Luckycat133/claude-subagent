@@ -2,6 +2,11 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.11.1] - 2026-12-26
+
+### Changed
+- **Native-style delivery & progress headers (`telemetry.py`, `runner.py`)**: Lead delivery headlines and stderr start/finish lines with the natural-language task title instead of `Session #N`, and place the internal session reference quietly in a compact footer (`ref: #N (follow-up: \`claude-subagent send N\`)`) while keeping `--json`, `ps`, `show`, and `send` unchanged.
+
 ## [0.11.0] - 2026-12-26
 
 ### Changed

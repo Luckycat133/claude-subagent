@@ -221,7 +221,7 @@ def execute_subagent(
     started_at = time.monotonic()
     sess_tag = f"#{pre_reg_id}" if pre_reg_id else ("fork" if fork_session else "ephemeral")
     cli._emit_stderr(
-        f"[claude-subagent] Session {sess_tag} (\"{pre_reg_title}\") started | "
+        f'[claude-subagent] "{pre_reg_title}" started ({sess_tag}) | '
         f"route={eff_provider or eff_backend}/{initial_model_label} | cwd={target_cwd}",
         quiet=quiet,
     )
@@ -323,8 +323,9 @@ def execute_subagent(
         else:
             numeric_id, resolved_title = None, cli.make_title(prompt, title) if title else (target_title or "Ephemeral")
 
+        finish_label = resolved_title or target_title or (f"Session #{numeric_id}" if numeric_id else "ephemeral")
         cli._emit_stderr(
-            f"[claude-subagent] Session {f'#{numeric_id}' if numeric_id else 'ephemeral'} finished: {final_status} ({elapsed_sec:.1f}s)",
+            f'[claude-subagent] "{finish_label}" finished: {final_status} ({elapsed_sec:.1f}s)',
             quiet=quiet,
         )
         if raw_json:

@@ -249,6 +249,57 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertEqual(parsed[1]["provider"], "openrouter")
         self.assertEqual(parsed[1]["defaultModel"], "nvidia/nemotron-3.5-super-vl:free")
 
+    def test_delivery_output_header_and_footer_convention(self):
+        outcome = {
+            "success": True,
+            "final_status": "completed",
+            "numeric_id": 7,
+            "session_uuid": "11111111-2222-3333-4444-555555555555",
+            "display_title": "Fix auth race",
+            "target_cwd": self.tmp_dir,
+            "worktree_path": None,
+            "worktree_branch": None,
+            "route_source": "config-default",
+            "eff_backend": "native",
+            "eff_provider": None,
+            "requested_model": "claude-sonnet-4-5",
+            "prior_model": None,
+            "actual_model": "claude-sonnet-4-5",
+            "eff_strict_mcp": False,
+            "chrome": None,
+            "effort": None,
+            "elapsed_sec": 1.2,
+            "payload": {"duration_ms": 1200, "num_turns": 1, "total_cost_usd": 0.01},
+            "effective_turns": 1,
+            "git_summary": "",
+            "git_files": [],
+            "result_text": "Fixed the race condition.",
+            "max_output_chars": None,
+            "last_activity": None,
+            "error_blob": "",
+        }
+        from unittest import mock
+
+        with mock.patch("os.getcwd", return_value=self.tmp_dir):
+            md_same = cli.render_run_output(outcome, json_output=False)
+        first_line = md_same.splitlines()[0]
+        self.assertIn("Fix auth race", first_line)
+        self.assertNotIn("Session #7", first_line)
+        self.assertEqual(
+            md_same.splitlines()[-1],
+            "ref: #7 (follow-up: `claude-subagent send 7`)",
+        )
+
+        with mock.patch("os.getcwd", return_value="/tmp/other-cwd"):
+            md_diff = cli.render_run_output(outcome, json_output=False)
+        self.assertEqual(
+            md_diff.splitlines()[-1],
+            f"ref: #7 (follow-up: `claude-subagent send 7 -C {self.tmp_dir}`)",
+        )
+
+        env = json.loads(cli.render_run_output(outcome, json_output=True))
+        self.assertEqual(env["session"]["id"], 7)
+
     def test_build_command_native_without_crouter(self):
         cmd = cli.build_command(
             prompt="hello", backend="native", model="sonnet",

@@ -425,12 +425,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
         return json.dumps(envelope, indent=2, ensure_ascii=False)
 
     status_label = "SUCCESS" if success else "FAILED"
-    session_label = (
-        f'#{numeric_id} ("{display_title}")'
-        if numeric_id
-        else (f'"{display_title}"' if display_title else "")
-    )
-    session_str = f" Session {session_label} |" if session_label else ""
+    title_part = f' "{display_title}" |' if display_title else ""
     metrics_str = format_metrics(
         payload,
         elapsed_sec,
@@ -439,7 +434,7 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
         recovered_turns=effective_turns,
     )
     metrics_suffix = f" | {metrics_str}" if metrics_str else ""
-    lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{display_model}`{metrics_suffix}"]
+    lines = [f"### [Claude Subagent: {status_label}]{title_part} Model: `{display_model}`{metrics_suffix}"]
 
     if worktree_path:
         branch_part = f" (branch: `{worktree_branch}`)" if worktree_branch else ""
@@ -466,5 +461,13 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
     else:
         lines.append("**Subagent Delivery & Review Report:**")
         lines.append(format_delivery_report(result_text, max_chars=max_output_chars))
+        if numeric_id:
+            lines.append("")
+            cwd_hint = (
+                f" -C {shlex.quote(target_cwd)}"
+                if target_cwd and os.path.realpath(target_cwd) != os.path.realpath(os.getcwd())
+                else ""
+            )
+            lines.append(f"ref: #{numeric_id} (follow-up: `claude-subagent send {numeric_id}{cwd_hint}`)")
 
     return "\n".join(lines)
