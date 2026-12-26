@@ -218,13 +218,17 @@ def cleanup_clean_worktrees(members: dict, target_cwd: str, *, force: bool = Fal
             continue
         try:
             subprocess.run(
-                ["git", "worktree", "unlock", wt],
+                ["git", "worktree", "unlock", "--", wt],
                 cwd=target_cwd,
                 check=False,
                 capture_output=True,
                 timeout=10,
             )
-            rm_cmd = ["git", "worktree", "remove", "--force", wt] if force else ["git", "worktree", "remove", wt]
+            rm_cmd = (
+                ["git", "worktree", "remove", "--force", "--", wt]
+                if force
+                else ["git", "worktree", "remove", "--", wt]
+            )
             proc = subprocess.run(
                 rm_cmd,
                 cwd=target_cwd,
