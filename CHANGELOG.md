@@ -2,6 +2,20 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.8.0] - 2026-12-26
+
+### Added
+- **End-to-end worktree diff & serial merge (`team diff`, `team merge`)**:
+  - `claude-subagent team diff <team> [member] [--stat] [--json]`: Read-only diffstat and unified diff inspection across active worktrees (including untracked file previews), auto-pruned worktree branches, and closed teams.
+  - `claude-subagent team merge <team> [member] [--strategy merge|squash|ff-only] [--dry-run] [--cleanup] [--skip-check] [--json]`: Pre-flight guarded serial branch integration (enforcing clean coordinator working tree while ignoring ephemeral `.claude/worktrees/`, clean member worktrees, `team check` contract audit gate, `git merge-tree` / `ff-only` divergence dry-run preflight, clean conflict abort leaving `HEAD` untouched, idempotent re-merge across `merge`/`squash`/`ff-only`, persisted merge metadata & board posts, and optional `--cleanup` unlocking/removing worktrees and deleting merged branches).
+- **Predictable bare `-w` worktree naming in `team spawn`**: Passing bare `-w` now auto-names the teammate's worktree to `<team>-<member>` (`worktree-<team>-<member>`), avoiding random names and concurrent sibling collisions during parallel `--bg` fan-out.
+- **TTY-aware semantic terminal styling (`terminal_ui.py`)**: Crisp status highlights in interactive terminals for `team` commands while respecting `NO_COLOR`, `FORCE_COLOR`, non-TTY pipes, and `--json`.
+- **Animated workflow demo (`docs/assets/demo.gif`) & release MP4**: Real-output showcase of the 5-step parallel worktree lifecycle (~45 ms CLI cold start, `init` → `spawn -w --bg` → `wait` → `check` → `diff` → `merge --cleanup` → `close`).
+
+### Changed
+- **Removed refusal-overfitted no-op writer warnings**: Dropped `noOpWriters` / `[no files changed]` heuristics while retaining universal `lastReport` previews, `team logs`, and `team close --cleanup-worktrees`.
+- **Reliable GitHub Actions CI matrix**: Consolidated `macos-latest` to Python `3.12` alongside full Ubuntu `3.9`–`3.13` coverage to avoid free-tier macOS runner queue timeouts.
+
 ## [0.7.1] - 2026-12-25
 
 ### Added
