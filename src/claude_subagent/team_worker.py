@@ -220,6 +220,29 @@ def _spawn_detached_worker(team_dir: str, member_name: str, spec: dict) -> tuple
     return proc.pid, log_path
 
 
+def _launch_detached_member(
+    team_dir: str,
+    member_slug: str,
+    run_token: str,
+    spec: dict,
+    board_message: str,
+    spawn_fn=None,
+) -> tuple[dict | None, int, str]:
+    spawn = _spawn_detached_worker if spawn_fn is None else spawn_fn
+    pid, log_path = spawn(team_dir, member_slug, spec)
+
+    def _set_pid(data: dict):
+        m = data["members"][member_slug]
+        if m.get("status") == "running" and m.get("runToken") == run_token:
+            m["workerPid"] = pid
+        m["logPath"] = log_path
+        return dict(m)
+
+    member_rec = _update_team(team_dir, _set_pid)
+    post_board_message(team_dir, "coordinator", board_message.format(pid=pid, log_path=log_path))
+    return member_rec, pid, log_path
+
+
 def _is_trusted_worker_spec_path(spec_path: str) -> bool:
     """Ensure `team _worker` only consumes/unlinks regular `.json` files inside `<teams_root>/.../runs/`."""
     if not spec_path or not spec_path.endswith(".json"):

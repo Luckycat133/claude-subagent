@@ -59,6 +59,7 @@ from .team_watch import run_team_watch
 from .team_worker import (
     _build_team_system_context,
     _extract_outcome_fields,
+    _launch_detached_member,
     _persist_member_completion,
     _preview_report,
     _run_detached_worker_spec,
@@ -361,17 +362,14 @@ def _cmd_spawn(argv: list) -> int:
             "runToken": run_token,
             "execKwargs": exec_kwargs,
         }
-        pid, log_path = _spawn_detached_worker(team_dir, member_slug, spec)
-
-        def _set_pid(data: dict):
-            m = data["members"][member_slug]
-            if m.get("status") == "running" and m.get("runToken") == run_token:
-                m["workerPid"] = pid
-            m["logPath"] = log_path
-            return dict(m)
-
-        member_rec = _update_team(team_dir, _set_pid)
-        post_board_message(team_dir, "coordinator", f"Spawned @{member_slug} in background (pid={pid}).")
+        member_rec, pid, log_path = _launch_detached_member(
+            team_dir,
+            member_slug,
+            run_token,
+            spec,
+            f"Spawned @{member_slug} in background (pid={{pid}}).",
+            spawn_fn=_spawn_detached_worker,
+        )
         if args.as_json:
             print(cli._dump_json({"ok": True, "team": team_slug, "member": member_rec}))
         else:
@@ -475,17 +473,14 @@ def _cmd_send(argv: list) -> int:
             "runToken": run_token,
             "execKwargs": exec_kwargs,
         }
-        pid, log_path = _spawn_detached_worker(team_dir, member_slug, spec)
-
-        def _set_pid(data: dict):
-            m = data["members"][member_slug]
-            if m.get("status") == "running" and m.get("runToken") == run_token:
-                m["workerPid"] = pid
-            m["logPath"] = log_path
-            return dict(m)
-
-        member_rec = _update_team(team_dir, _set_pid)
-        post_board_message(team_dir, "coordinator", f"Resumed @{member_slug} (session #{session_ref}) in background (pid={pid}).")
+        member_rec, pid, _ = _launch_detached_member(
+            team_dir,
+            member_slug,
+            run_token,
+            spec,
+            f"Resumed @{member_slug} (session #{session_ref}) in background (pid={{pid}}).",
+            spawn_fn=_spawn_detached_worker,
+        )
         if args.as_json:
             print(cli._dump_json({"ok": True, "team": team_slug, "member": member_rec}))
         else:

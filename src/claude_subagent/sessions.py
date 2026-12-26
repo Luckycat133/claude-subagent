@@ -288,8 +288,19 @@ def clear_sessions(cwd: str) -> int:
             and _same_round(row, old)
         )
 
+    observed_keys = {(row.get("id"), row.get("session_id")) for row in observed}
+
     def _clear(reg: dict):
         current = reg["sessions"]
+        if {(row.get("id"), row.get("session_id")) for row in current} != observed_keys:
+            raise SessionBusyError("Sessions changed while clearing; current records preserved")
+        if any(
+            row.get("status") == "running"
+            and _is_valid_pid(row.get("pid"))
+            and _is_round_still_active(row.get("pid"))
+            for row in current
+        ):
+            raise SessionBusyError("Sessions changed while clearing; current records preserved")
         if len(current) != len(observed) or not all(
             _unchanged_or_finished(row, old) for row, old in zip(current, observed)
         ):

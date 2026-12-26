@@ -237,7 +237,13 @@ def recover_session_telemetry(
                         model = msg_model
                     last_activity = msg_act or last_activity
     except (OSError, ValueError):
-        return {"exists": True, "transcript_path": transcript_path}
+        return {
+            "exists": True,
+            "transcript_path": transcript_path,
+            "model": model,
+            "num_turns": num_turns,
+            "last_activity": last_activity,
+        }
 
     return {
         "exists": True,

@@ -334,9 +334,10 @@ def handle_doctor(argv: list) -> int:
     policies = (cfg or {}).get("policies") or {}
     default_route = (cfg or {}).get("defaultRoute") or {}
     startup = inspect_claude_startup(target_cwd)
+    route_ok = isinstance(default_route, dict) and bool(str(default_route.get("backend") or "").strip())
     if args.as_json:
         print(cli._dump_json({
-            "ok": bool(env_info["claude"]["available"] and env_info["configured"]),
+            "ok": bool(env_info["claude"]["available"] and env_info["configured"] and route_ok),
             "version": __version__,
             "cwd": target_cwd,
             "configPath": env_info["configPath"],
