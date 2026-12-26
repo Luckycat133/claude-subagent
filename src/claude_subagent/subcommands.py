@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from . import __version__
-from .cli_parser import DELEGATION_MODES, PERMISSION_MODES
+from .cli_parser import DELEGATION_MODES, PERMISSION_MODES, _non_negative_int
 from .configuration import (
     NATIVE_CLAUDE_MODEL_ALIASES,
     build_config_payload,
@@ -19,9 +19,9 @@ from .configuration import (
     get_claude_config_dir,
 )
 from .file_storage import _read_json_dict
-from .process_control import _is_valid_pid
 from .sessions import (
     VALID_SESSION_STATUSES,
+    count_session_statuses,
     prune_stale_sessions,
     validate_session_status,
 )
@@ -322,15 +322,13 @@ def handle_doctor(argv: list) -> int:
     env_info = cli.discover_environment()
     cfg = env_info.get("config")
     ws_sessions = cli.get_sessions_data(target_cwd) if os.path.isdir(target_cwd) else []
-    stale_running = sum(1 for s in ws_sessions if s.get("stale_pid"))
-    live_running = sum(1 for s in ws_sessions if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid")))
-    interrupted = sum(1 for s in ws_sessions if (s.get("effective_status") or s.get("status")) == "interrupted")
+    counts = count_session_statuses(ws_sessions)
     summary = {
         "registryPath": cli.get_registry_path(target_cwd),
         "total": len(ws_sessions),
-        "running": live_running,
-        "staleRunning": stale_running,
-        "interrupted": interrupted,
+        "running": counts["liveRunning"],
+        "staleRunning": counts["staleRunning"],
+        "interrupted": counts["interrupted"],
     }
 
     policies = (cfg or {}).get("policies") or {}
@@ -494,7 +492,7 @@ def handle_sessions(argv: list) -> int:
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--all", dest="show_all", action="store_true", help="Operate across all tracked workspaces")
     parser.add_argument("--status", default=None, help=f"Filter sessions by status ({', '.join(VALID_SESSION_STATUSES)})")
-    parser.add_argument("--limit", type=int, default=None, help="Limit number of sessions displayed (>= 0)")
+    parser.add_argument("--limit", type=_non_negative_int, default=None, help="Limit number of sessions displayed (>= 0)")
     parser.add_argument("--sort", default=None, choices=["id", "recent"], help="Sort sessions (id, recent)")
     parser.add_argument("--prune", action="store_true", help="Reconcile stale dead-PID running sessions before listing")
     parser.add_argument("--native", action="store_true", help="Also query native `claude agents --json` sessions")

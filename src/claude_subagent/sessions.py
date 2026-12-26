@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import hashlib
 import os
 import re
 import uuid
@@ -13,7 +12,6 @@ from .file_storage import (
     _read_json_dict,
     _write_json_atomic,
     normalize_workspace,
-    resolve_xdg_path,
 )
 from .process_control import (
     _is_pid_alive,
@@ -21,110 +19,76 @@ from .process_control import (
     _pgid_alive,
     _terminate_pid_group,
 )
+from .session_registry import (
+    TAG_STRIP,
+    VALID_SESSION_STATUSES,
+    _iter_registry_files,
+    _local_minute_now,
+    _read_registry_unlocked,
+    _registry_filename,
+    _stamp_registry_meta,
+    _utc_iso_now,
+    get_state_dir,
+    make_title,
+    validate_session_status,
+)
+from .session_registry import _mutate_registry as _registry_mutate_registry
+from .session_registry import get_registry_path as _registry_get_registry_path
+from .session_registry import load_registry as _registry_load_registry
+from .session_registry import save_registry as _registry_save_registry
 
-TAG_STRIP = re.compile(r"<[^>]+>")
-VALID_SESSION_STATUSES = ("running", "completed", "failed", "interrupted", "stopped")
-
-
-def validate_session_status(status: str | None) -> str | None:
-    if status is None:
-        return None
-    norm = str(status).strip().lower()
-    if norm not in VALID_SESSION_STATUSES:
-        raise ValueError(f"Invalid --status '{status}'. Valid choices: {', '.join(VALID_SESSION_STATUSES)}.")
-    return norm
+__all__ = [
+    "TAG_STRIP",
+    "VALID_SESSION_STATUSES",
+    "SessionBusyError",
+    "_iter_registry_files",
+    "_local_minute_now",
+    "_read_registry_unlocked",
+    "_registry_filename",
+    "_stamp_registry_meta",
+    "_utc_iso_now",
+    "clear_sessions",
+    "count_session_statuses",
+    "delete_session",
+    "finalize_session",
+    "get_registry_path",
+    "get_sessions_data",
+    "get_sessions_text",
+    "get_state_dir",
+    "list_all_sessions",
+    "load_registry",
+    "make_title",
+    "prune_stale_sessions",
+    "record_session",
+    "register_running_session",
+    "resolve_session",
+    "resolve_session_entry",
+    "save_registry",
+    "stop_session",
+    "update_session_pid",
+    "validate_session_status",
+]
 
 
 class SessionBusyError(RuntimeError):
     """An execution round still owns the requested session."""
 
 
-def _utc_iso_now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _local_minute_now() -> str:
-    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-
-
-def get_state_dir() -> str:
-    """Resolve portable session state directory (env override or XDG state dir)."""
-    return resolve_xdg_path("CLAUDE_SUBAGENT_STATE_DIR", "XDG_STATE_HOME", "~/.local/state", "claude-subagent", "sessions")
-
-
-def _registry_filename(path_key: str) -> str:
-    return f"registry_{hashlib.md5(path_key.encode('utf-8')).hexdigest()[:12]}.json"
-
-
 def get_registry_path(cwd: str) -> str:
-    state_dir = get_state_dir()
-    os.makedirs(state_dir, exist_ok=True)
-    real_cwd = normalize_workspace(cwd)
-    real_path = os.path.join(state_dir, _registry_filename(real_cwd))
-    if os.path.exists(real_path):
-        return real_path
-
-    abs_cwd = os.path.abspath(cwd)
-    if abs_cwd != real_cwd:
-        legacy_path = os.path.join(state_dir, _registry_filename(abs_cwd))
-        if os.path.exists(legacy_path):
-            return legacy_path
-    return real_path
-
-
-def _read_registry_unlocked(reg_path: str, cwd: str) -> dict:
-    real_cwd = normalize_workspace(cwd)
-    data = _read_json_dict(reg_path)
-    if data is not None:
-        data.setdefault("cwd", real_cwd)
-        if not isinstance(data.get("sessions"), list):
-            data["sessions"] = []
-        return data
-    return {"cwd": real_cwd, "sessions": []}
-
-
-def _stamp_registry_meta(reg: dict):
-    reg["updated_at"] = _utc_iso_now()
+    return _registry_get_registry_path(cwd, state_dir_fn=get_state_dir)
 
 
 def _mutate_registry(cwd: str, mutator):
     """Run `mutator(reg)` under an exclusive workspace registry lock, persisting iff mutated."""
-    reg_path = get_registry_path(cwd)
-    with _file_lock(reg_path + ".lock", exclusive=True):
-        reg = _read_registry_unlocked(reg_path, cwd)
-        mutated, result = mutator(reg)
-        if mutated:
-            _stamp_registry_meta(reg)
-            _write_json_atomic(reg_path, reg)
-        return result
+    return _registry_mutate_registry(cwd, mutator, registry_path_fn=get_registry_path, lock_fn=_file_lock)
 
 
 def load_registry(cwd: str) -> dict:
-    reg_path = get_registry_path(cwd)
-    with _file_lock(reg_path + ".lock", exclusive=False):
-        return _read_registry_unlocked(reg_path, cwd)
+    return _registry_load_registry(cwd, registry_path_fn=get_registry_path, lock_fn=_file_lock)
 
 
 def save_registry(cwd: str, data: dict):
-    reg_path = get_registry_path(cwd)
-    _stamp_registry_meta(data)
-    with _file_lock(reg_path + ".lock", exclusive=True):
-        _write_json_atomic(reg_path, data)
-
-
-def make_title(prompt: str, custom_title: str | None = None) -> str:
-    """Extract a clean, human-readable title from custom_title or prompt text."""
-    if custom_title and custom_title.strip():
-        cleaned = re.sub(r"\s+", " ", custom_title.strip())
-        return cleaned[:60] if len(cleaned) <= 60 else cleaned[:57].rstrip() + "..."
-
-    lines = [line.strip() for line in (prompt or "").splitlines() if line.strip()]
-    first_line = lines[0] if lines else "Untitled Task"
-    first_line = re.sub(r"^(Goal:|Task:|Prompt:|Instructions?:|#+)\s*", "", first_line, flags=re.IGNORECASE).strip()
-    first_line = TAG_STRIP.sub("", first_line).strip()
-    first_line = re.sub(r"[`*~]+", "", first_line).strip()
-    first_line = re.sub(r"\s+", " ", first_line).strip() or "Task"
-    return first_line if len(first_line) <= 50 else first_line[:47].rstrip() + "..."
+    return _registry_save_registry(cwd, data, registry_path_fn=get_registry_path, lock_fn=_file_lock)
 
 
 def _is_round_still_active(pid, *, is_pid_alive_fn=None, pgid_alive_fn=None) -> bool:
@@ -174,7 +138,11 @@ def _sort_sessions(sessions: list, sort_by: str | None) -> list:
     if sort_by == "recent":
         def _recent_key(s: dict):
             ts = _parse_session_timestamp(s.get("updated_at")) or _parse_session_timestamp(s.get("created_at"))
-            return (-(ts.timestamp() if ts is not None else float("-inf")), -(s.get("id") if isinstance(s.get("id"), int) else 0), str(s.get("session_id") or ""))
+            return (
+                -(ts.timestamp() if ts is not None else float("-inf")),
+                -(s.get("id") if isinstance(s.get("id"), int) else 0),
+                str(s.get("session_id") or ""),
+            )
         return sorted(sessions, key=_recent_key)
     return list(sessions)
 
@@ -214,13 +182,8 @@ def list_all_sessions(
 ) -> list:
     """List sessions across all tracked target workspaces."""
     state_dir = get_state_dir()
-    if not os.path.isdir(state_dir):
-        return []
     results = []
-    for fname in sorted(os.listdir(state_dir)):
-        if not (fname.startswith("registry_") and fname.endswith(".json")):
-            continue
-        fpath = os.path.join(state_dir, fname)
+    for fpath, _fname in _iter_registry_files(state_dir):
         data = _read_json_dict(fpath)
         if not data or not isinstance(data.get("sessions"), list):
             continue
@@ -253,6 +216,21 @@ def _format_sessions_lines(sessions: list, header: str, show_cwd: bool = False) 
     return "\n".join(out)
 
 
+def count_session_statuses(sessions: list) -> dict:
+    """Return live running, stale running, and interrupted counts for enriched sessions."""
+    live_running = sum(
+        1 for s in sessions
+        if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid"))
+    )
+    stale_running = sum(1 for s in sessions if s.get("stale_pid"))
+    interrupted = sum(1 for s in sessions if (s.get("effective_status") or s.get("status")) == "interrupted")
+    return {
+        "liveRunning": live_running,
+        "staleRunning": stale_running,
+        "interrupted": interrupted,
+    }
+
+
 def get_sessions_text(
     cwd: str,
     show_all: bool = False,
@@ -270,11 +248,13 @@ def get_sessions_text(
             if all_sessions:
                 return f"No matching subagent sessions (0/{len(all_sessions)} shown) across any workspace."
             return "No subagent sessions recorded across any workspace."
-        live_running = sum(1 for s in all_sessions if s.get("status") == "running" and not s.get("stale_pid") and _is_valid_pid(s.get("pid")))
-        stale_running = sum(1 for s in all_sessions if s.get("stale_pid"))
+        counts = count_session_statuses(all_sessions)
+        live_running = counts["liveRunning"]
+        stale_running = counts["staleRunning"]
         header = (
             f"### All Subagent Sessions Across Workspaces "
-            f"(showing {len(sessions)}/{len(all_sessions)} | live running: {live_running} | stale running: {stale_running}):"
+            f"(showing {len(sessions)}/{len(all_sessions)} "
+            f"| live running: {live_running} | stale running: {stale_running}):"
         )
         return _format_sessions_lines(sessions, header, show_cwd=True)
     all_ws_sessions = get_sessions_data(real_cwd, sort_by=sort_by)
@@ -289,12 +269,10 @@ def get_sessions_text(
 def clear_sessions(cwd: str) -> int:
     """Clear the observed batch or raise SessionBusyError without deleting any records."""
     observed = load_registry(cwd)["sessions"]
-    # A pending launch anywhere in the batch is reason to stop before sending any signals.
     for entry in observed:
         if entry.get("status") == "running" and not _is_valid_pid(entry.get("pid")):
             raise SessionBusyError(f"Session #{entry['id']} has no registered valid PID; records preserved")
 
-    # Workers may finalize under the registry lock as their process groups exit.
     for entry in observed:
         ok, _, _, error = _teardown_running_entry(
             entry, invalid_pid_suffix="records preserved", failed_term_suffix="records preserved",
@@ -427,10 +405,13 @@ def _write_session(
         )
 
         existing_model = entry.get("model")
-        has_real_existing = isinstance(existing_model, str) and existing_model.strip() and existing_model != "<synthetic>"
+        has_real_existing = (
+            isinstance(existing_model, str) and existing_model.strip() and existing_model != "<synthetic>"
+        )
         has_requested = isinstance(requested_model, str) and requested_model.strip()
         if model == "<synthetic>":
-            effective_model = requested_model.strip() if has_requested else (existing_model if has_real_existing else model)
+            fallback_model = existing_model if has_real_existing else model
+            effective_model = requested_model.strip() if has_requested else fallback_model
         elif start_turn and not has_requested and has_real_existing:
             effective_model = existing_model
         else:
@@ -579,10 +560,7 @@ def prune_stale_sessions(cwd: str | None = None, *, all_workspaces: bool = False
     """Reconcile dead-PID `running` session entries to `interrupted` under registry locks."""
     state_dir = get_state_dir()
     if all_workspaces or cwd is None:
-        targets = (
-            [(os.path.join(state_dir, f), None) for f in sorted(os.listdir(state_dir)) if f.startswith("registry_") and f.endswith(".json")]
-            if os.path.isdir(state_dir) else []
-        )
+        targets = [(fpath, None) for fpath, _ in _iter_registry_files(state_dir)]
     else:
         real_cwd = normalize_workspace(cwd)
         targets = [(get_registry_path(real_cwd), real_cwd)]

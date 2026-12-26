@@ -21,7 +21,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 
-from claude_subagent import sessions
+from claude_subagent import sessions  # noqa: E402
 
 PARENT_ENV_KEYS = (
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -36,7 +36,7 @@ PARENT_ENV_KEYS = (
 
 
 def create_exec_capable_tempdir() -> str:
-    """Create a temporary directory guaranteed to allow executing `#!` scripts (handles `noexec /tmp`)."""
+    """Create a tempdir allowing `#!` execution (`noexec /tmp` fallback)."""
     cand = tempfile.mkdtemp(prefix="claude_subagent_test_")
     probe = os.path.join(cand, ".exec_probe")
     try:
@@ -77,7 +77,14 @@ def init_git_repo(repo_dir: str, initial_files: dict | None = None):
         subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo_dir, check=True)
 
 
-def run_cli_subprocess(args: list, *, env: dict | None = None, cwd: str | None = None, input_text: str | None = None, check: bool = True):
+def run_cli_subprocess(
+    args: list,
+    *,
+    env: dict | None = None,
+    cwd: str | None = None,
+    input_text: str | None = None,
+    check: bool = True,
+):
     return subprocess.run(
         [BIN_PATH, *args],
         cwd=cwd,

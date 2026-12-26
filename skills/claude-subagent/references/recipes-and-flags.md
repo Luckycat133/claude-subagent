@@ -140,7 +140,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 | `--ephemeral, --no-session-persistence` | Skip saving Claude Code transcript and registry entry |
 | `-w, --worktree [name]` | Isolate execution in a git worktree (auto-promotes `-w "<prompt>"` when no separate prompt is passed) |
 | `-R, --readonly` | Read-only shorthand (`--allowed-tools readonly`) |
-| `--role <research\|review\|implement>` | Role preset (uses `~/.claude/agents/workflow-*` if installed, else safe tool preset) |
+| `--role <research\|review\|implement>` | Role preset (uses `~/.claude/agents/workflow-*` if installed, else safe tool preset); `--role review` (`workflow-reviewer`) restricts tools to `Read, Glob, Grep` (no `Bash`), while `--allowed-tools Read,Glob,Grep,Bash` enables read-only CLI test/diff execution without granting `Write`/`Edit` |
 | `--agent <name>` | Invoke a specific Claude Code agent definition |
 | `--agents <json\|file>` | JSON object string or file defining custom subagents for a native Claude Lead (auto-enables `--forward-subagent-text` in `stream-json`) |
 | `--forward-subagent-text` | Stream nested subagent activity (`[subagent]` progress) in `stream-json` mode |

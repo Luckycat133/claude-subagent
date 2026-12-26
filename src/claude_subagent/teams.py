@@ -570,7 +570,7 @@ def _read_log_tail(log_path: str | None, tail_lines: int) -> str | None:
     if not log_path or not os.path.isfile(log_path):
         return None
     try:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as stream:
+        with open(log_path, encoding="utf-8", errors="replace") as stream:
             lines = stream.readlines()
     except OSError:
         return None

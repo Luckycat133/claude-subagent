@@ -54,7 +54,6 @@ from .process_control import (
     _is_pid_alive,
     _pgid_alive,
     _terminate_pid_group,
-    run_subprocess_safely,  # noqa: F401
     run_subprocess_streaming,  # noqa: F401
 )
 from .runner import (
@@ -551,7 +550,12 @@ def main(argv=None):
         fork_session=eff_fork, fallback_model=args.fallback_model, json_schema=args.json_schema,
         ephemeral=args.ephemeral, extra_claude_args=extra_claude_args,
     )
-    print(output)
+    try:
+        print(output)
+    except BrokenPipeError:
+        with contextlib.suppress(OSError):
+            sys.stdout.close()
+        sys.exit(0)
     sys.exit(exit_code)
 
 

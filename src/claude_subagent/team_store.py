@@ -118,7 +118,7 @@ def post_board_message(team_dir: str, sender: str, text: str) -> dict:
     with _file_lock(_board_lock_path(team_dir), exclusive=True):
         last_seq = 0
         if os.path.isfile(bpath):
-            with open(bpath, "r", encoding="utf-8", errors="replace") as stream:
+            with open(bpath, encoding="utf-8", errors="replace") as stream:
                 for line in stream:
                     line = line.strip()
                     if not line:
@@ -149,7 +149,7 @@ def read_board_messages(team_dir: str, *, since: int | None = None, limit: int =
     items: list[dict] = []
     head_seq = 0
     with _file_lock(_board_lock_path(team_dir), exclusive=False), open(
-        bpath, "r", encoding="utf-8", errors="replace"
+        bpath, encoding="utf-8", errors="replace"
     ) as stream:
         for line in stream:
             line = line.strip()

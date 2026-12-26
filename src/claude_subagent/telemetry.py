@@ -190,10 +190,7 @@ def recover_session_telemetry(
     """Locate Claude Code's native session JSONL (trying worktree_path then cwd) and recover model/turns/activity."""
     if not session_uuid or session_uuid == "N/A":
         return {}
-    if claude_projects_dir:
-        projects_root = claude_projects_dir
-    else:
-        projects_root = os.path.join(get_claude_config_dir(), "projects")
+    projects_root = claude_projects_dir or os.path.join(get_claude_config_dir(), "projects")
     if not os.path.isdir(projects_root):
         return {}
 
@@ -219,8 +216,10 @@ def recover_session_telemetry(
 
     model, num_turns, last_activity = None, 0, None
     try:
-        with open(transcript_path, "r", encoding="utf-8", errors="replace") as stream:
+        with open(transcript_path, encoding="utf-8", errors="replace") as stream:
             for raw_line in stream:
+                if '"assistant"' not in raw_line and '"cost-state"' not in raw_line:
+                    continue
                 entry = parse_stream_event(raw_line)
                 if not entry:
                     continue
@@ -272,7 +271,11 @@ def is_free_or_local_model(actual_model: str | None = None, provider: str | None
 
 
 def format_metrics(
-    payload: dict, elapsed_sec: float, actual_model: str | None = None, provider: str | None = None, recovered_turns: int | None = None
+    payload: dict,
+    elapsed_sec: float,
+    actual_model: str | None = None,
+    provider: str | None = None,
+    recovered_turns: int | None = None,
 ) -> str:
     """Build concise telemetry snippet: duration, turns, optional cost (omitting fake USD on :free/local)."""
     parts = []
@@ -416,9 +419,19 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
         return json.dumps(envelope, indent=2, ensure_ascii=False)
 
     status_label = "SUCCESS" if success else "FAILED"
-    session_label = f"#{numeric_id} (\"{display_title}\")" if numeric_id else (f"\"{display_title}\"" if display_title else "")
+    session_label = (
+        f'#{numeric_id} ("{display_title}")'
+        if numeric_id
+        else (f'"{display_title}"' if display_title else "")
+    )
     session_str = f" Session {session_label} |" if session_label else ""
-    metrics_str = format_metrics(payload, elapsed_sec, actual_model=resolved_model, provider=eff_provider, recovered_turns=effective_turns)
+    metrics_str = format_metrics(
+        payload,
+        elapsed_sec,
+        actual_model=resolved_model,
+        provider=eff_provider,
+        recovered_turns=effective_turns,
+    )
     metrics_suffix = f" | {metrics_str}" if metrics_str else ""
     lines = [f"### [Claude Subagent: {status_label}]{session_str} Model: `{display_model}`{metrics_suffix}"]
 
@@ -439,7 +452,9 @@ def render_run_output(outcome: dict, *, json_output: bool = False) -> str:
             lines.append(f"**Last Activity Before Interruption:** {last_activity}")
         if numeric_id:
             cwd_hint = f"-C {shlex.quote(target_cwd)} " if target_cwd != os.path.realpath(os.getcwd()) else ""
-            lines.append(f"**Resume:** `claude-subagent send {numeric_id} {cwd_hint}\"Continue from where you stopped.\"`")
+            lines.append(
+                f'**Resume:** `claude-subagent send {numeric_id} {cwd_hint}"Continue from where you stopped."`'
+            )
         lines.append("**Error (Actionable Details):**")
         lines.append(truncate_error(error_blob))
     else:

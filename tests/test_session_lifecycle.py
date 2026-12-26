@@ -13,9 +13,9 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from support import SessionSandboxTestCase
+from support import SessionSandboxTestCase  # noqa: E402
 
-from claude_subagent import cli, sessions
+from claude_subagent import cli, sessions  # noqa: E402
 
 
 class SessionLifecycleTests(SessionSandboxTestCase):
@@ -355,7 +355,11 @@ class SessionLifecycleTests(SessionSandboxTestCase):
                     }), ""
 
                 with patch.object(cli, "load_config", return_value={}), \
-                        patch.object(cli, "resolve_effective_route", return_value=("native", None, "fake", None, "test")), \
+                        patch.object(
+                            cli,
+                            "resolve_effective_route",
+                            return_value=("native", None, "fake", None, "test"),
+                        ), \
                         patch.object(cli, "build_command", return_value=["never-executed"]), \
                         patch.object(cli, "get_git_head", return_value=None), \
                         patch.object(cli, "recover_session_telemetry", return_value={}), \
@@ -374,7 +378,10 @@ class SessionLifecycleTests(SessionSandboxTestCase):
             on_line(json.dumps({"type": "system", "subtype": "init", "session_id": self.sid, "model": "demo:free"}))
             on_line(json.dumps({
                 "type": "assistant",
-                "message": {"model": "demo:free", "content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "app.py"}}]},
+                "message": {
+                    "model": "demo:free",
+                    "content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "app.py"}}],
+                },
             }))
             raise KeyboardInterrupt()
 
@@ -403,7 +410,9 @@ class SessionLifecycleTests(SessionSandboxTestCase):
         first_token = interrupted["run_token"]
 
         with patch.object(cli, "load_config", return_value={}), \
-                patch.object(cli, "resolve_effective_route", return_value=("native", None, "demo:free", None, "test")), \
+                patch.object(
+                    cli, "resolve_effective_route", return_value=("native", None, "demo:free", None, "test")
+                ), \
                 patch.object(cli, "build_command", return_value=["never-executed"]), \
                 patch.object(cli, "get_git_head", return_value=None), \
                 patch.object(cli, "run_subprocess_streaming", side_effect=recovered_stream):
@@ -486,7 +495,10 @@ class SessionLifecycleTests(SessionSandboxTestCase):
             on_line(json.dumps({"type": "system", "subtype": "init", "session_id": fork_sid, "model": "m2"}))
             on_line(json.dumps({
                 "type": "assistant",
-                "message": {"model": "m2", "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "make test"}}]},
+                "message": {
+                    "model": "m2",
+                    "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "make test"}}],
+                },
             }))
             return -1, "", "Timed out"
 
@@ -516,6 +528,70 @@ class SessionLifecycleTests(SessionSandboxTestCase):
             enriched = sessions.get_sessions_data(self.cwd)[0]
         self.assertEqual(enriched["effective_status"], "running")
         self.assertFalse(enriched["stale_pid"])
+
+    def test_process_control_pid_safety_guards(self):
+        from claude_subagent import process_control
+
+        with patch.object(process_control.os, "killpg") as killpg, \
+                patch.object(process_control.os, "kill") as kill:
+            for bad_pid in (0, 1, -1, True, False, None, "101"):
+                self.assertFalse(process_control._try_killpg(bad_pid, 15))
+                self.assertFalse(process_control._terminate_pid_group(bad_pid, grace_sec=0.01))
+                process_control._signal_pid_group(bad_pid, 15)
+            killpg.assert_not_called()
+            kill.assert_not_called()
+
+    def test_file_storage_atomic_write_and_permissions(self):
+        import os
+        import stat
+
+        from claude_subagent import file_storage
+
+        target = os.path.join(self.cwd, "state.json")
+        file_storage._write_json_atomic(target, {"ok": True})
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+        self.assertEqual(mode, 0o600)
+
+        with patch.object(file_storage.os, "replace", side_effect=OSError("boom")), self.assertRaises(OSError):
+            file_storage._write_json_atomic(target, {"ok": False})
+        leftovers = [f for f in os.listdir(self.cwd) if f.startswith(".tmp_")]
+        self.assertEqual(leftovers, [])
+
+    def test_git_inspection_porcelain_z_non_ascii_and_spaces(self):
+        import os
+        import subprocess
+
+        from claude_subagent import git_inspection
+
+        repo = os.path.join(self.cwd, "repo")
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        tracked = os.path.join(repo, "README.md")
+        with open(tracked, "w", encoding="utf-8") as f:
+            f.write("base\n")
+        subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+        cjk_file = os.path.join(repo, "中文 文件名.txt")
+        with open(cjk_file, "w", encoding="utf-8") as f:
+            f.write("hello\n")
+        snap = git_inspection.snapshot_git_state(repo)
+        self.assertIsNotNone(snap)
+        self.assertIn("中文 文件名.txt", snap)
+
+        subprocess.run(["git", "add", "中文 文件名.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add cjk"], cwd=repo, check=True)
+        subprocess.run(["git", "mv", "中文 文件名.txt", "中文 重命名.txt"], cwd=repo, check=True)
+
+        records = git_inspection._decode_porcelain_z_records(
+            subprocess.check_output(["git", "status", "--porcelain=v1", "-z"], cwd=repo)
+        )
+        self.assertEqual(records, [("R", "中文 文件名.txt -> 中文 重命名.txt", "中文 重命名.txt")])
+        summary, files = git_inspection.get_git_changes(repo)
+        self.assertIn("1 working-tree file(s) changed", summary)
+        self.assertEqual(files, [("R", "中文 文件名.txt -> 中文 重命名.txt")])
 
 
 if __name__ == "__main__":

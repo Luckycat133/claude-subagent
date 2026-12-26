@@ -1,6 +1,7 @@
 """Atomic JSON persistence, advisory file locks, and workspace/XDG path helpers."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -33,13 +34,21 @@ def _file_lock(lock_path: str, exclusive: bool = True):
     if fcntl is None:
         yield
         return
-    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o600)
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        fcntl.flock(lock_f.fileno(), mode)
+        fcntl.flock(fd, mode)
         try:
             yield
         finally:
-            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def _read_json_dict(path: str):
@@ -47,7 +56,7 @@ def _read_json_dict(path: str):
     if not os.path.isfile(path):
         return None
     try:
-        with open(path, "r", encoding="utf-8") as stream:
+        with open(path, encoding="utf-8") as stream:
             data = json.load(stream)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, TypeError):
@@ -58,16 +67,25 @@ def _write_json_atomic(path: str, data: dict):
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
+    stream = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, indent=2, ensure_ascii=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        os.fchmod(fd, 0o600)
+        stream = os.fdopen(fd, "w", encoding="utf-8")
+        fd = -1
+        json.dump(data, stream, indent=2, ensure_ascii=False)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+        stream.close()
+        stream = None
         os.replace(tmp_path, path)
     except Exception:
-        try:
+        if stream is not None:
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+        elif fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
         raise

@@ -11,10 +11,6 @@ import time
 import unittest
 from pathlib import Path
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
 from support import (
     PARENT_ENV_KEYS,
     REPO_ROOT,
@@ -25,6 +21,10 @@ from support import (
     run_cli_subprocess,
     temp_environ,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from claude_subagent import __version__, cli
 
@@ -185,10 +185,10 @@ class TestClaudeSubagent(unittest.TestCase):
         self.assertNotIn("Line 399", capped)
 
     def test_default_timeout_is_unlimited(self):
-        rc, out, _ = cli.run_subprocess_safely(["sh", "-c", 'printf "ok"'], cwd=self.tmp_dir, timeout=None)
+        rc, out, _ = cli.run_subprocess_streaming(["sh", "-c", 'printf "ok"'], cwd=self.tmp_dir, timeout=None)
         self.assertEqual(rc, 0)
         self.assertEqual(out, "ok")
-        rc2, out2, _ = cli.run_subprocess_safely(["sh", "-c", 'printf "ok0"'], cwd=self.tmp_dir, timeout=0)
+        rc2, out2, _ = cli.run_subprocess_streaming(["sh", "-c", 'printf "ok0"'], cwd=self.tmp_dir, timeout=0)
         self.assertEqual(rc2, 0)
         self.assertEqual(out2, "ok0")
 
@@ -422,13 +422,13 @@ class TestClaudeSubagent(unittest.TestCase):
 
     def test_tmux_stripping_and_timeout_kills_process_group(self):
         with temp_environ(TMUX="/tmp/fake,1,0"):
-            rc, out, _ = cli.run_subprocess_safely(
+            rc, out, _ = cli.run_subprocess_streaming(
                 ["sh", "-c", 'printf "TMUX=%s" "${TMUX:-}"'], cwd=self.tmp_dir, timeout=5
             )
             self.assertEqual((rc, out), (0, "TMUX="))
 
         marker = os.path.join(self.tmp_dir, "child.pid")
-        rc, _, err = cli.run_subprocess_safely(
+        rc, _, err = cli.run_subprocess_streaming(
             ["sh", "-c", f"sleep 30 & echo $! > {marker}; wait"],
             cwd=self.tmp_dir,
             timeout=1,
@@ -1181,7 +1181,6 @@ class TestClaudeSubagent(unittest.TestCase):
         with self.assertRaises(TypeError):
             cli.build_config_payload(backend="native", claude_args=[123])
         self.assertFalse(cli.reset_config())
-        self.assertFalse(os.path.exists(cli.get_config_path() + ".lock"))
         cli.save_config(cli.build_config_payload(backend="native", provider="claude"))
         self.assertTrue(cli.reset_config())
         self.assertFalse(cli.reset_config())

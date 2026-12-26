@@ -80,15 +80,15 @@ def reset_config() -> bool:
     cfg_path = get_config_path()
     lock_path = cfg_path + ".lock"
     if not os.path.exists(cfg_path) and not os.path.exists(lock_path):
-        return False
+        os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+        with _file_lock(lock_path, exclusive=True):
+            return False
     with _file_lock(lock_path, exclusive=True):
-        if os.path.exists(cfg_path):
-            try:
-                os.unlink(cfg_path)
-            except FileNotFoundError:
-                return False
+        try:
+            os.unlink(cfg_path)
             return True
-    return False
+        except FileNotFoundError:
+            return False
 
 
 def _parse_crouter_list(output: str) -> list:
@@ -112,7 +112,7 @@ def _parse_crouter_list(output: str) -> list:
     return providers
 
 
-def _probe_command_stdout(cmd: list, timeout: int = 5):
+def _probe_command_stdout(cmd: list, timeout: float = 5.0):
     """Execute a read-only probe command and return stdout text on exit 0, else None."""
     try:
         proc = subprocess.run(

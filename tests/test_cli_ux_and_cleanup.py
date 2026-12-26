@@ -13,10 +13,6 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
-
 from support import (
     BIN_PATH,
     PARENT_ENV_KEYS,
@@ -26,6 +22,10 @@ from support import (
     run_cli_subprocess,
     temp_environ,
 )
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from claude_subagent import cli, git_inspection, sessions, subcommands, telemetry
 
@@ -95,7 +95,8 @@ class CliUxAndCleanupTests(unittest.TestCase):
         os.makedirs(ws_a)
         os.makedirs(ws_b)
         now_utc = datetime.datetime.now(datetime.timezone.utc)
-        ts = lambda m: (now_utc - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def ts(m):
+            return (now_utc - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         sessions.save_registry(ws_a, {"cwd": os.path.realpath(ws_a), "sessions": [
             {"id": 1, "session_id": "s-old", "title": "Old", "status": "completed", "model": "m1", "turns": 2, "updated_at": ts(60)},
@@ -593,6 +594,123 @@ class CliUxAndCleanupTests(unittest.TestCase):
         )
         self.assertNotEqual(inst_bad.returncode, 0)
         self.assertIn("--bin-dir requires a value", inst_bad.stderr)
+
+    def test_negative_nan_inf_cli_flags_exit_2(self):
+        bad_cases = [
+            ["--timeout", "-1", "-p", "hi"],
+            ["--max-output-chars", "-1", "-p", "hi"],
+            ["ps", "--limit", "-1"],
+            ["--budget", "-1", "-p", "hi"],
+            ["--budget", "nan", "-p", "hi"],
+            ["--budget", "inf", "-p", "hi"],
+        ]
+        for argv in bad_cases:
+            proc = run_cli_subprocess(argv, env=self._clean_cli_env(), check=False)
+            self.assertEqual(proc.returncode, 2, msg=f"argv={argv} stdout={proc.stdout} stderr={proc.stderr}")
+
+    def test_broken_pipe_in_cli_main_exits_zero(self):
+        buf = io.StringIO()
+        with patch.object(sys, "argv", ["claude-subagent", "--version"]), \
+                redirect_stdout(buf), \
+                patch("builtins.print", side_effect=BrokenPipeError("pipe closed")):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+            self.assertEqual(ctx.exception.code, 0)
+
+    def test_probe_command_stdout_timeout_returns_none(self):
+        from claude_subagent import configuration
+
+        with patch.object(configuration.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["probe"], timeout=1)):
+            self.assertIsNone(configuration._probe_command_stdout(["probe"], timeout=1))
+
+    def test_recover_session_telemetry_handles_truncated_jsonl(self):
+        projects_root = os.path.join(self.fake_home, ".claude", "projects")
+        sid = "11111111-2222-3333-4444-555555555555"
+        encoded = telemetry._encode_claude_project_dir(os.path.realpath(self.ws_dir))
+        proj_dir = os.path.join(projects_root, encoded)
+        os.makedirs(proj_dir, exist_ok=True)
+        transcript = os.path.join(proj_dir, f"{sid}.jsonl")
+        lines = [
+            json.dumps({"type": "cost-state", "modelUsage": {"claude-sonnet-4-5": {"inputTokens": 10}}}),
+            json.dumps({
+                "type": "assistant",
+                "message": {"model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "working"}]},
+            }),
+            "{\"type\": \"assistant\", \"message\": {\"model\": \"truncated",
+        ]
+        with open(transcript, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+        recovered = telemetry.recover_session_telemetry(self.ws_dir, sid, claude_projects_dir=projects_root)
+        self.assertTrue(recovered.get("exists"))
+        self.assertEqual(recovered.get("model"), "claude-sonnet-4-5")
+        self.assertEqual(recovered.get("num_turns"), 1)
+
+    def test_file_storage_locking_and_reset_config_behavior(self):
+        from claude_subagent import configuration, file_storage
+
+        cfg_path = os.path.join(self.tmp_dir, "cfg_reset", "config.json")
+        with temp_environ(CLAUDE_SUBAGENT_CONFIG=cfg_path):
+            self.assertFalse(configuration.reset_config())
+            self.assertTrue(os.path.isfile(cfg_path + ".lock"))
+            saved = configuration.save_config(configuration.build_config_payload(backend="native", provider="claude"))
+            self.assertEqual(saved, cfg_path)
+            self.assertIsNotNone(configuration.load_config())
+            self.assertTrue(configuration.reset_config())
+            self.assertIsNone(configuration.load_config())
+            self.assertFalse(os.path.exists(cfg_path))
+
+        lock_path = os.path.join(self.tmp_dir, "locks", "test.json.lock")
+        with file_storage._file_lock(lock_path, exclusive=True):
+            self.assertTrue(os.path.isfile(lock_path))
+            # Verify non-blocking contention from a second fd/process-equivalent check
+            probe_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                import fcntl
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            finally:
+                os.close(probe_fd)
+        with file_storage._file_lock(lock_path, exclusive=False):
+            self.assertTrue(os.path.isfile(lock_path))
+
+        bad_json = os.path.join(self.tmp_dir, "bad.json")
+        with open(bad_json, "w", encoding="utf-8") as fh:
+            fh.write("{not valid json")
+        self.assertIsNone(file_storage._read_json_dict(bad_json))
+        self.assertIsNone(file_storage._read_json_dict(os.path.join(self.tmp_dir, "missing.json")))
+
+    def test_session_count_consistency_across_registry_and_text(self):
+        ws_a = os.path.join(self.tmp_dir, "cnt_a")
+        ws_b = os.path.join(self.tmp_dir, "cnt_b")
+        os.makedirs(ws_a)
+        os.makedirs(ws_b)
+        sessions.save_registry(ws_a, {
+            "cwd": os.path.realpath(ws_a),
+            "sessions": [
+                {"id": 1, "session_id": "c-live", "title": "Live", "status": "running", "pid": os.getpid(), "model": "m", "turns": 1},
+                {"id": 2, "session_id": "c-stale", "title": "Stale", "status": "running", "pid": 999999, "model": "m", "turns": 1},
+                {"id": 3, "session_id": "c-done", "title": "Done", "status": "completed", "model": "m", "turns": 1},
+            ],
+        })
+        sessions.save_registry(ws_b, {
+            "cwd": os.path.realpath(ws_b),
+            "sessions": [
+                {"id": 1, "session_id": "c-intr", "title": "Intr", "status": "interrupted", "model": "m", "turns": 1},
+            ],
+        })
+        with patch.object(sessions, "_is_pid_alive", side_effect=lambda p: p == os.getpid()), \
+                patch.object(sessions, "_pgid_alive", side_effect=lambda p: p == os.getpid()):
+            all_rows = sessions.list_all_sessions()
+            counts = sessions.count_session_statuses(all_rows)
+            self.assertEqual(counts, {"liveRunning": 1, "staleRunning": 1, "interrupted": 2})
+            text = sessions.get_sessions_text(ws_a, show_all=True)
+            self.assertIn("showing 4/4 | live running: 1 | stale running: 1", text)
+            ws_rows = sessions.get_sessions_data(ws_a)
+            ws_counts = sessions.count_session_statuses(ws_rows)
+            self.assertEqual(ws_counts, {"liveRunning": 1, "staleRunning": 1, "interrupted": 1})
 
 
 if __name__ == "__main__":

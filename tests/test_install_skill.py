@@ -66,6 +66,26 @@ class SkillInstallTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual((self.target / "SKILL.md").read_text(), "new skill")
 
+    def test_idempotent_reinstall_and_error_cases(self):
+        install_skill(self.source, self.destination)
+        first_snapshot = sorted(
+            (p.relative_to(self.target), p.read_text()) for p in self.target.rglob("*") if p.is_file()
+        )
+        install_skill(self.source, self.destination)
+        second_snapshot = sorted(
+            (p.relative_to(self.target), p.read_text()) for p in self.target.rglob("*") if p.is_file()
+        )
+        self.assertEqual(first_snapshot, second_snapshot)
+
+        missing_src = self.root / "missing_skill"
+        with self.assertRaises(FileNotFoundError):
+            install_skill(missing_src, self.destination)
+
+        file_dest = self.root / "not_a_dir"
+        file_dest.write_text("blocking file")
+        with self.assertRaises((NotADirectoryError, OSError)):
+            install_skill(self.source, file_dest)
+
 
 if __name__ == "__main__":
     unittest.main()
