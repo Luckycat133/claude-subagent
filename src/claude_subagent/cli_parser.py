@@ -51,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  claude-subagent --readonly \"<task>\"             Spawn a read-only scout/reviewer\n"
             "  claude-subagent --agents <json-or-file> \"<goal>\" Run a native Claude Code Lead with typed subagents\n"
             "  claude-subagent team init|spawn|status|board|wait|check|close  Coordinate multi-session teams\n"
+            "  claude-subagent ui [team] [-C dir]              Open local Web Kanban Board\n"
             "  claude-subagent send <id> \"<message>\"           Continue session #id in target workspace\n"
             "  claude-subagent fork <id> \"<message>\"           Branch session #id into a new #id\n"
             "  claude-subagent ps [--all] [--native] [--prune] List or prune workspace sessions\n"

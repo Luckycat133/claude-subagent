@@ -150,7 +150,7 @@ claude-subagent team up - -C /path/to/repo --watch <<'EOF'
   ]
 }
 EOF
-claude-subagent team ui auth-fix -C /path/to/repo     # open zero-dep local Web Kanban Board (127.0.0.1)
+claude-subagent ui                                     # zero-arg local Web Kanban Board (teams + live workers across workspaces)
 claude-subagent team check auth-fix -C /path/to/repo && claude-subagent team diff auth-fix --stat -C /path/to/repo
 claude-subagent team merge auth-fix --auto-commit --cleanup -C /path/to/repo
 claude-subagent team close auth-fix -C /path/to/repo
@@ -178,6 +178,7 @@ claude-subagent rm 1 -C /path/to/repo
 | Command | Purpose | Key Flags |
 |---|---|---|
 | `claude-subagent [run] "<prompt>"` | Spawn worker or native Claude Lead in target workspace | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent ui [team]` | Zero-arg local Web Kanban Board (teams + Live Workers across workspaces) | `-C`, `--port`, `--no-open` |
 | `claude-subagent team <subcmd>` | Multi-session team control plane (`init`, `up`, `spawn`, `send`, `watch`, `ui`, `logs`, `status`, `board`, `post`, `wait`, `check`, `diff`, `merge`, `stop`, `close`, `list`) | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--watch`, `--once`, `--port`, `--no-open`, `--stat`, `--strategy`, `--dry-run`, `--auto-commit`, `--cleanup`, `--cleanup-worktrees`, `--force`, `--json` |
 | `claude-subagent completion <shell>` | Generate shell tab completion (`bash`, `zsh`, `fish`) | — |
 | `claude-subagent send <id> "<msg>"` | Resume numbered session `#id` (`reply`, `followup`, `resume`) | `-C`, `-m`, `--provider`, `--json`, `-q` |

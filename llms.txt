@@ -1,6 +1,6 @@
 # claude-subagent
 
-> Headless Claude Code subagent & team orchestration runner (`v0.10.0`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated subagent pool, native multi-agent Lead (`--agents`), or end-to-end controlled multi-session team (`team`) for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with ~45 ms cold start, interactive `team watch` TUI, local Web Kanban Board (`team ui`), 1-command `team up`, zero permanent MCP overhead, and zero third-party Python dependencies.
+> Headless Claude Code subagent & team orchestration runner (`v0.10.1`) and universal Agent Skill (`Skill + CLI`). Turns native Claude Code (or Claude Code paired with `crouter`) into a persistent, worktree-isolated subagent pool, native multi-agent Lead (`--agents`), or end-to-end controlled multi-session team (`team`) for external AI coding agents (Codex, Antigravity, Cursor, Windsurf, Gemini CLI, OpenClaw, Cline) with ~45 ms cold start, zero-arg `claude-subagent ui` Web Kanban Board, interactive `team watch` TUI, 1-command `team up`, zero permanent MCP overhead, and zero third-party Python dependencies.
 
 ## What It Solves
 
@@ -22,12 +22,13 @@ git clone https://github.com/Luckycat133/claude-subagent.git && cd claude-subage
 
 Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crouter` for multi-provider/Ollama/OpenRouter routing via `--once`).
 
-## Core `v0.10.0` CLI Verbs & Setup
+## Core `v0.10.1` CLI Verbs & Setup
 
 - `claude-subagent setup --discover` — inspect available `claude` CLI, optional `crouter` providers/models, and local agents
 - `claude-subagent setup --backend native --provider claude --delegation-mode proactive` — persist default route and policies (`~/.config/claude-subagent/config.json`); optional `--claude-args "<flags>"` customizes default `claude` args (`""` clears)
 - `claude-subagent [-C <dir>] [-w [branch]] [-R|--readonly] [-m <model>] [--agents <json|file>] "<task>"` — spawn a single worker or native Claude Code Lead (auto-enables `--forward-subagent-text` in `stream-json`, pipes `stdin`, supports `--json`)
-- `claude-subagent team init|up|spawn|send|watch|ui|logs|status|board|post|wait|check|diff|merge|stop|close|list [-C <dir>] [--json]` — 1-command declarative team fan-out (`team up`), interactive terminal collaboration board (`team watch`), zero-dep localhost Web Kanban Board (`team ui`), auto-named `-w` worktrees (`<team>-<member>`), `--bg` parallel spawns, shared message board, member log inspection (`team logs`), `--owns`/`--protect` contract audit (`team check`), unified diff review (`team diff`), preflight-checked audited auto-commit serial merging (`team merge --auto-commit --cleanup`), and safe teardown
+- `claude-subagent ui [team] [-C <dir>] [--port 0] [--no-open]` — zero-arg local Web Kanban Board showing cross-workspace teams and Live Workers (solo + native Lead runs)
+- `claude-subagent team init|up|spawn|send|watch|ui|logs|status|board|post|wait|check|diff|merge|stop|close|list [-C <dir>] [--json]` — 1-command declarative team fan-out (`team up`), interactive terminal collaboration board (`team watch` with optional team auto-select), zero-dep localhost Web Kanban Board (`team ui`), auto-named `-w` worktrees (`<team>-<member>`), `--bg` parallel spawns, shared message board, member log inspection (`team logs`), `--owns`/`--protect` contract audit (`team check`), unified diff review (`team diff`), preflight-checked audited auto-commit serial merging (`team merge --auto-commit --cleanup`), and safe teardown
 - `claude-subagent completion bash|zsh|fish` — generate shell tab completion scripts
 - `claude-subagent send <id> "<msg>"` — resume numbered session `#id` in its workspace (aliases: `reply`, `followup`, `resume`)
 - `claude-subagent fork <id> "<msg>"` — branch session `#id` into a new numbered session (`--fork-session`)
@@ -50,7 +51,7 @@ Requires Python `3.9+` (stdlib only) and `claude` CLI in `PATH` (optional: `crou
 
 - [README (English)](README.md): Overview, installation, quick start, CLI reference, and project layout.
 - [README (简体中文)](README.zh-CN.md): Chinese documentation and CLI reference.
-- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.10.0`).
+- [Changelog](CHANGELOG.md): Release history (`v0.1.0` through `v0.10.1`).
 - [Agent Skill](skills/claude-subagent/SKILL.md): Concise orchestration rules, adaptive prompting, consent-first model tiering, and verification workflow.
 - [Team Topologies](skills/claude-subagent/references/team-topologies.md): Team/swarm topologies, strong vs. weak/local prompt templates, and model-tiering policy.
 - [Exception Handling](skills/claude-subagent/references/exception-handling.md): Recovery playbook for active-round locks, timeouts, and interrupted sessions.

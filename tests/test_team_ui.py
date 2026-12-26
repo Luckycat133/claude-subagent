@@ -211,6 +211,60 @@ class TestTeamUI(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             run_mock.assert_not_called()
 
+    def test_top_level_cli_ui_shortcut_and_sessions_cross_ws(self):
+        from claude_subagent import cli
+        from claude_subagent.sessions import record_session
+
+        with self.assertRaises(SystemExit) as ctx:
+            cli.main(["ui", "--port", "99999"])
+        self.assertNotEqual(ctx.exception.code, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_a = os.path.join(tmp, "repo-a")
+            repo_b = os.path.join(tmp, "repo-b")
+            os.makedirs(repo_a)
+            os.makedirs(repo_b)
+            _init_git_repo(repo_a)
+            _init_git_repo(repo_b)
+            cfg_dir = os.path.join(tmp, "cfg")
+            state_dir = os.path.join(tmp, "state")
+            env_patch = {
+                "CLAUDE_SUBAGENT_CONFIG": os.path.join(cfg_dir, "config.json"),
+                "XDG_STATE_HOME": state_dir,
+            }
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                self.assertEqual(handle_team(["init", "alpha", "-C", repo_a, "--goal", "a"]), 0)
+                self.assertEqual(handle_team(["init", "beta", "-C", repo_b, "--goal", "b"]), 0)
+                record_session(repo_b, "sess-b-1", "inspect repo-b", "sonnet", custom_title="run-b")
+
+                server, url, _token = create_team_ui_server(repo_a, team_name="alpha", host="127.0.0.1", port=0)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    st, teams_res = _http_json(url + "api/teams")
+                    self.assertEqual(st, 200)
+                    beta_entry = next((t for t in teams_res["teams"] if t["name"] == "beta"), None)
+                    self.assertIsNotNone(beta_entry)
+                    ws_hash = beta_entry["wsHash"]
+                    self.assertRegex(ws_hash, r"^[0-9a-f]{16}$")
+
+                    st, detail_b = _http_json(f"{url}api/teams/beta?ws={ws_hash}")
+                    self.assertEqual(st, 200)
+                    self.assertEqual(detail_b["team"]["name"], "beta")
+
+                    st_bad, bad_ws = _http_json(f"{url}api/teams/beta?ws=../../etc")
+                    self.assertEqual(st_bad, 400)
+                    self.assertFalse(bad_ws["ok"])
+
+                    st, sess_res = _http_json(url + "api/sessions")
+                    self.assertEqual(st, 200)
+                    self.assertTrue(sess_res["ok"])
+                    self.assertTrue(any(s.get("workspaceBase") == "repo-b" for s in sess_res["sessions"]))
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
+
     def test_host_origin_framing_and_port_in_use_hardening(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = os.path.join(tmp, "repo")

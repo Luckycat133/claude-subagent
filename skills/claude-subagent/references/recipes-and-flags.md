@@ -41,8 +41,8 @@ claude-subagent team status sprint1 -C /path/to/repo
 claude-subagent team board sprint1 -C /path/to/repo
 claude-subagent team post sprint1 "@backend please add empty-header test" -C /path/to/repo
 claude-subagent team send sprint1 backend "Add empty-header test and re-run pytest" -C /path/to/repo
-claude-subagent team watch sprint1 -C /path/to/repo           # interactive TUI (j/k select, l logs, d diff, c contract, r refresh, q quit)
-claude-subagent team ui sprint1 -C /path/to/repo --port 0     # local Web Kanban Board (127.0.0.1, --no-open to skip browser)
+claude-subagent ui                                            # zero-arg local Web Kanban Board (teams + Live Workers across workspaces)
+claude-subagent team watch -C /path/to/repo                   # interactive TUI (auto-selects active team; j/k/l/d/c/r/q hotkeys)
 claude-subagent team check sprint1 -C /path/to/repo --json
 claude-subagent team close sprint1 -C /path/to/repo --cleanup-worktrees
 
@@ -116,6 +116,7 @@ claude-subagent "Quick check" -- --disable-slash-commands
 
 ### Native-Style & Management Subcommands
 - `claude-subagent [run] ["<prompt>"] [flags...] [-- <extra claude args...>]`
+- `claude-subagent ui [team] [-C <dir>] [--port 0] [--no-open]`
 - `claude-subagent team init|up|spawn|send|watch|ui|logs|status|board|post|wait|check|diff|merge|stop|close|list [-C <dir>] [--json] [--wait|--watch] [--once] [--port 0] [--no-open] [--stat] [--strategy merge|squash|ff-only] [--dry-run] [--auto-commit] [--cleanup] [--cleanup-worktrees]`
 - `claude-subagent completion bash|zsh|fish`
 - `claude-subagent send <id> ["<message>"] [flags...]` (aliases: `reply`, `followup`, `resume`)

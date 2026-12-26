@@ -5,6 +5,7 @@ import contextlib
 import html
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -15,12 +16,12 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .file_storage import normalize_workspace
+from .sessions import list_all_sessions
 from .team_audit import audit_team_contracts
 from .team_merge import collect_team_diffs, merge_team_members
 from .team_store import (
     _load_team,
     _teams_root_dir,
-    _workspace_teams_dir,
     get_team_dir,
     post_board_message,
     read_board_messages,
@@ -31,6 +32,7 @@ from .team_watch import _extract_latest_activity
 from .team_worker import _stop_member
 
 _ALLOWED_STRATEGIES = {"merge", "squash", "ff-only"}
+_WS_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def _read_log_tail(log_path: str | None, tail_lines: int) -> str:
@@ -54,51 +56,115 @@ def _read_log_tail(log_path: str | None, tail_lines: int) -> str:
     return "\n".join(lines[-limit:])
 
 
-def _list_workspace_teams(cwd: str) -> tuple[str, list[dict[str, Any]], str | None]:
-    target_cwd = normalize_workspace(cwd)
-    teams_dir = _workspace_teams_dir(target_cwd)
-    entries: list[dict[str, Any]] = []
-    default_team: str | None = None
+def _is_within_root(root_real: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([root_real, os.path.realpath(path)]) == root_real
+    except ValueError:
+        return False
 
-    if os.path.isdir(teams_dir):
+
+def _list_all_teams(preferred_cwd: str) -> tuple[str, list[dict[str, Any]], str | None, str]:
+    target_cwd = normalize_workspace(preferred_cwd)
+    root = _teams_root_dir()
+    root_real = os.path.realpath(root)
+    entries: list[dict[str, Any]] = []
+    if os.path.isdir(root):
         try:
-            names = sorted(os.listdir(teams_dir))
+            ws_names = sorted(os.listdir(root))
         except OSError:
-            names = []
-        for name in names:
-            tdir = os.path.join(teams_dir, name)
-            if not os.path.isdir(tdir):
+            ws_names = []
+        for ws_hash in ws_names:
+            if not _WS_HASH_RE.fullmatch(ws_hash):
+                continue
+            ws_dir = os.path.join(root, ws_hash)
+            if not os.path.isdir(ws_dir) or not _is_within_root(root_real, ws_dir):
                 continue
             try:
-                slug = validate_team_identifier(name, label="team name")
-            except ValueError:
-                continue
-            team = reconcile_team_state(tdir)
-            if not team:
-                continue
-            members = team.get("members") or {}
-            _, head_seq = read_board_messages(tdir, limit=1)
-            status = str(team.get("status") or "active")
-            if default_team is None and status == "active":
-                default_team = slug
-            entries.append({
-                "name": slug,
-                "status": status,
-                "goal": team.get("goal") or "",
-                "baseHead": team.get("baseHead") or "",
-                "memberCount": len(members),
-                "runningCount": sum(1 for m in members.values() if m.get("status") == "running"),
-                "doneCount": sum(1 for m in members.values() if m.get("status") == "done"),
-                "mergedCount": sum(1 for m in members.values() if m.get("merged")),
-                "boardHead": head_seq,
-                "updatedAt": team.get("updatedAt") or "",
-            })
+                team_names = sorted(os.listdir(ws_dir))
+            except OSError:
+                team_names = []
+            for name in team_names:
+                tdir = os.path.join(ws_dir, name)
+                if not os.path.isdir(tdir) or not _is_within_root(root_real, tdir):
+                    continue
+                try:
+                    slug = validate_team_identifier(name, label="team name")
+                except ValueError:
+                    continue
+                team = reconcile_team_state(tdir)
+                if not team:
+                    continue
+                team_cwd = normalize_workspace(str(team.get("cwd") or target_cwd))
+                in_current = team_cwd == target_cwd
+                members = team.get("members") or {}
+                _, head_seq = read_board_messages(tdir, limit=1)
+                status = str(team.get("status") or "active")
+                entries.append({
+                    "name": slug,
+                    "wsHash": ws_hash,
+                    "workspaceBase": os.path.basename(team_cwd.rstrip("/")) or team_cwd or "workspace",
+                    "cwd": team_cwd,
+                    "inCurrentWorkspace": in_current,
+                    "status": status,
+                    "goal": team.get("goal") or "",
+                    "baseHead": team.get("baseHead") or "",
+                    "memberCount": len(members),
+                    "runningCount": sum(1 for m in members.values() if m.get("status") == "running"),
+                    "doneCount": sum(1 for m in members.values() if m.get("status") == "done"),
+                    "mergedCount": sum(1 for m in members.values() if m.get("merged")),
+                    "boardHead": head_seq,
+                    "updatedAt": team.get("updatedAt") or "",
+                })
 
-    if default_team is None and entries:
-        default_team = entries[0]["name"]
+    grouped: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for e in entries:
+        key = (0 if e.get("inCurrentWorkspace") else 1, 0 if e.get("status") == "active" else 1)
+        grouped.setdefault(key, []).append(e)
+    ordered: list[dict[str, Any]] = []
+    for key in sorted(grouped.keys()):
+        bucket = grouped[key]
+        bucket.sort(key=lambda e: (str(e.get("updatedAt") or ""), str(e.get("name") or "")), reverse=True)
+        ordered.extend(bucket)
 
-    _ = _teams_root_dir()
-    return target_cwd, entries, default_team
+    default_team: str | None = ordered[0]["name"] if ordered else None
+    default_ws_hash = ""
+    if ordered:
+        first = ordered[0]
+        if not first.get("inCurrentWorkspace"):
+            default_ws_hash = str(first.get("wsHash") or "")
+    return target_cwd, ordered, default_team, default_ws_hash
+
+
+def _list_sessions_compact(limit: int = 40) -> list[dict[str, Any]]:
+    try:
+        raw_sessions = list_all_sessions(limit=limit)
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for s in raw_sessions or []:
+        if not isinstance(s, dict):
+            continue
+        cwd_val = str(s.get("cwd") or "")
+        changed = s.get("changedFiles")
+        changed_count = s.get("changedFilesCount")
+        if not isinstance(changed_count, int):
+            changed_count = len(changed) if isinstance(changed, list) else 0
+        status = str(s.get("status") or "unknown")
+        out.append({
+            "id": s.get("id"),
+            "title": str(s.get("title") or s.get("prompt") or s.get("id") or "worker"),
+            "status": status,
+            "model": s.get("model") or "default",
+            "provider": s.get("provider") or "",
+            "cwd": cwd_val,
+            "workspaceBase": os.path.basename(cwd_val.rstrip("/")) or cwd_val or "workspace",
+            "worktreeBranch": s.get("worktreeBranch") or "",
+            "changedFilesCount": changed_count,
+            "updatedAt": s.get("updatedAt") or "",
+            "durationSec": s.get("durationSec"),
+            "isRunning": bool(s.get("isRunning", status == "running")),
+        })
+    return out
 
 
 def _json_escape_for_script(payload: Any) -> str:
@@ -106,7 +172,12 @@ def _json_escape_for_script(payload: Any) -> str:
     return raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def render_dashboard_html(token: str, cwd: str, default_team: str | None = None) -> str:
+def render_dashboard_html(
+    token: str,
+    cwd: str,
+    default_team: str | None = None,
+    default_ws_hash: str = "",
+) -> str:
     """Render the self-contained dark-glass Kanban & Collaboration Dashboard HTML."""
     safe_token = html.escape(token or "", quote=True)
     safe_cwd = html.escape(cwd or "", quote=True)
@@ -115,6 +186,7 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
         "token": token or "",
         "cwd": cwd or "",
         "defaultTeam": default_team or "",
+        "defaultWsHash": default_ws_hash or "",
     })
     return f"""<!doctype html>
 <html lang="en">
@@ -281,6 +353,10 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
         <div class="ws-label">Workspace</div>
         <div class="ws-name">{safe_cwd_base}</div>
       </div>
+      <div class="section-title">Views</div>
+      <button id="sessions-view-btn" type="button" class="team-item">
+        <div class="team-row"><span>Live Workers (All Runs)</span><span id="sessions-badge" class="badge">0</span></div>
+      </button>
       <div class="section-title">Teams</div>
       <div id="team-list" class="team-list"></div>
       <div class="toggle-row">
@@ -342,11 +418,15 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
     const boot = JSON.parse(document.getElementById("boot-data").textContent || "{{}}");
     const csrfToken = boot.token || "";
     let currentTeam = boot.defaultTeam || "";
+    let currentWsHash = boot.defaultWsHash || "";
+    let viewMode = "team";
+    let userSelectedView = false;
     let selectedMember = "";
     let activeTab = "report";
     let currentDetail = null;
     let pollTimer = null;
     let refreshInFlight = false;
+    function teamQuery() {{ return currentWsHash ? ("?ws=" + encodeURIComponent(currentWsHash)) : ""; }}
     function showActionBanner(kind, text) {{
       const banner = document.getElementById("action-banner");
       banner.className = "contract-banner " + (kind || "clean");
@@ -361,29 +441,35 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
     }}
     async function apiGet(path) {{
       const resp = await fetch(path, {{ cache: "no-store" }});
-      const data = await resp.json();
+      const raw = await resp.text();
+      let data = {{}};
+      try {{ data = raw ? JSON.parse(raw) : {{}}; }} catch {{}}
       if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
       return data;
     }}
     async function apiPost(path, body) {{
       const resp = await fetch(path, {{ method: "POST", headers: {{ "Content-Type": "application/json", "X-CS-Token": csrfToken }}, body: JSON.stringify(body || {{}}) }});
-      const data = await resp.json();
+      const raw = await resp.text();
+      let data = {{}};
+      try {{ data = raw ? JSON.parse(raw) : {{}}; }} catch {{}}
       if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
       return data;
     }}
     function renderTeamList(teams) {{
       const list = document.getElementById("team-list");
       list.replaceChildren();
-      if (!teams.length) {{ list.appendChild(el("div", "muted", "No teams in workspace.")); return; }}
+      if (!teams.length) {{ list.appendChild(el("div", "muted", "No teams yet.")); return; }}
       for (const t of teams) {{
-        const btn = el("button", "team-item" + (t.name === currentTeam ? " active" : ""));
+        const isSelected = viewMode === "team" && t.name === currentTeam && (t.wsHash || "") === currentWsHash;
+        const btn = el("button", "team-item" + (isSelected ? " active" : ""));
         btn.type = "button";
         const top = el("div", "team-row");
         top.appendChild(el("span", "mono", t.name));
         top.appendChild(el("span", "badge " + (t.status === "active" ? "active" : "closed"), t.status));
         btn.appendChild(top);
-        btn.appendChild(el("div", "muted mono", `${{t.memberCount}} members · #${{t.boardHead}}`));
-        btn.addEventListener("click", () => {{ currentTeam = t.name; selectedMember = ""; closeDrawer(); refreshAll(); }});
+        const sub = t.inCurrentWorkspace ? `${{t.memberCount}} members · #${{t.boardHead}}` : `${{t.workspaceBase || "other"}} · ${{t.memberCount}}m`;
+        btn.appendChild(el("div", "muted mono", sub));
+        btn.addEventListener("click", () => {{ viewMode = "team"; userSelectedView = true; currentTeam = t.name; currentWsHash = t.wsHash || ""; selectedMember = ""; closeDrawer(); refreshAll(); }});
         list.appendChild(btn);
       }}
     }}
@@ -476,13 +562,13 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
       body.replaceChildren(el("span", "muted", "Loading..."));
       try {{
         if (activeTab === "report") {{
-          const d = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}/logs/${{encodeURIComponent(selectedMember)}}?tail=80`);
+          const d = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}/logs/${{encodeURIComponent(selectedMember)}}` + teamQuery() + (teamQuery() ? "&tail=80" : "?tail=80"));
           body.textContent = d.lastReport || "(No report recorded yet.)";
         }} else if (activeTab === "logs") {{
-          const d = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}/logs/${{encodeURIComponent(selectedMember)}}?tail=80`);
+          const d = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}/logs/${{encodeURIComponent(selectedMember)}}` + teamQuery() + (teamQuery() ? "&tail=80" : "?tail=80"));
           body.textContent = d.logTail || "(No log lines recorded yet.)";
         }} else if (activeTab === "diff") {{
-          const d = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}/diff?member=${{encodeURIComponent(selectedMember)}}`);
+          const d = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}/diff` + teamQuery() + (teamQuery() ? "&member=" : "?member=") + encodeURIComponent(selectedMember));
           const text = (d.diffs || []).map(x => x.diff || x.stat || "").join("\\n\\n") || "(No diff.)";
           body.replaceChildren();
           for (const line of text.split("\\n")) {{
@@ -501,16 +587,119 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
       document.getElementById("stop-member-btn").style.display = m.status === "running" ? "inline-block" : "none";
       await renderDrawerTab();
     }}
+    function renderSessionsKanban(sessions) {{
+      const cols = {{ running: [], done: [], merged: [], failed: [] }};
+      for (const s of sessions || []) {{
+        const st = String(s.status || "").toLowerCase();
+        let bucket = "failed";
+        if (st === "running" || s.isRunning) bucket = "running";
+        else if (st === "completed" || st === "done") bucket = "done";
+        cols[bucket].push(s);
+      }}
+      const total = (sessions || []).length;
+      const completed = cols.done.length;
+      document.getElementById("progress-label").textContent = `${{completed}}/${{total}}`;
+      document.getElementById("progress-fill").style.width = total ? `${{Math.round((completed / total) * 100)}}%` : "0%";
+      for (const key of ["running", "done", "merged", "failed"]) {{
+        const container = document.getElementById("cards-" + key);
+        document.getElementById("count-" + key).textContent = String(cols[key].length);
+        container.replaceChildren();
+        for (const s of cols[key]) {{
+          const card = el("div", "card");
+          const top = el("div", "team-row");
+          const title = el("span", "mono");
+          title.appendChild(el("span", "dot " + key));
+          title.appendChild(document.createTextNode(s.title || s.id || "worker"));
+          top.appendChild(title);
+          top.appendChild(el("span", "badge", s.status || key));
+          card.appendChild(top);
+          const meta = [s.model || "default", s.workspaceBase || "ws", `changed=${{s.changedFilesCount || 0}}`];
+          if (s.durationSec !== null && s.durationSec !== undefined) meta.push(`${{s.durationSec}}s`);
+          card.appendChild(el("div", "meta", meta.join(" · ")));
+          container.appendChild(card);
+        }}
+      }}
+    }}
     async function refreshAll() {{
       if (refreshInFlight) return;
       refreshInFlight = true;
       try {{
-        const listRes = await apiGet("/api/teams");
+        const [listRes, sessRes] = await Promise.all([
+          apiGet("/api/teams"),
+          apiGet("/api/sessions").catch(() => ({{ ok: true, sessions: [] }})),
+        ]);
         const teams = listRes.teams || [];
-        if (!currentTeam && listRes.defaultTeam) currentTeam = listRes.defaultTeam;
+        const sessions = sessRes.sessions || [];
+        const runningSess = sessions.filter(s => s.isRunning || s.status === "running").length;
+        const sessBadge = document.getElementById("sessions-badge");
+        sessBadge.textContent = runningSess ? `${{runningSess}}/${{sessions.length}}` : String(sessions.length);
+        const sessBtn = document.getElementById("sessions-view-btn");
+        if (viewMode === "sessions") sessBtn.classList.add("active"); else sessBtn.classList.remove("active");
+
+        if (!currentTeam && listRes.defaultTeam) {{
+          currentTeam = listRes.defaultTeam;
+          currentWsHash = listRes.defaultWsHash || "";
+          const match = teams.find(t => t.name === currentTeam && (!currentWsHash || (t.wsHash || "") === currentWsHash));
+          if (match) currentWsHash = match.wsHash || "";
+        }}
+        if (currentTeam && viewMode === "team") {{
+          const match = teams.find(t => t.name === currentTeam && (!currentWsHash || (t.wsHash || "") === currentWsHash));
+          if (match) {{
+            currentWsHash = match.wsHash || "";
+          }} else if (!userSelectedView && teams.length > 0) {{
+            currentTeam = teams[0].name;
+            currentWsHash = teams[0].wsHash || "";
+          }}
+        }}
+        if (!currentTeam && sessions.length > 0 && viewMode !== "sessions" && !userSelectedView) {{
+          viewMode = "sessions";
+          sessBtn.classList.add("active");
+        }}
         renderTeamList(teams);
-        if (!currentTeam) {{ document.getElementById("active-team-name").textContent = "No team"; return; }}
-        const detail = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}`);
+
+        const dryBtn = document.getElementById("dry-run-btn");
+        const boardPanel = document.querySelector(".board-panel");
+        const postForm = document.getElementById("post-form");
+        if (viewMode === "sessions") {{
+          currentDetail = null;
+          dryBtn.style.display = "none";
+          if (boardPanel) boardPanel.style.display = "none";
+          postForm.style.display = "none";
+          document.getElementById("active-team-name").textContent = "Live Workers · All Workspaces";
+          const badge = document.getElementById("active-team-status");
+          badge.textContent = runningSess ? "live" : "runs";
+          badge.className = "badge " + (runningSess ? "active" : "closed");
+          document.getElementById("active-goal").textContent = `${{sessions.length}} recent subagent run(s)`;
+          document.getElementById("base-head").textContent = "-";
+          const banner = document.getElementById("contract-banner");
+          banner.className = "contract-banner clean";
+          banner.textContent = sessions.length ? "Live Workers · All Workspaces" : "Ready — just chat with your coordinator AI. Teams and workers appear here automatically as they run.";
+          renderSessionsKanban(sessions);
+          renderBoard([], 0);
+          return;
+        }}
+
+        if (!currentTeam) {{
+          dryBtn.style.display = "none";
+          if (boardPanel) boardPanel.style.display = "none";
+          postForm.style.display = "none";
+          document.getElementById("active-team-name").textContent = "Ready";
+          const badge = document.getElementById("active-team-status");
+          badge.textContent = "idle";
+          badge.className = "badge closed";
+          document.getElementById("active-goal").textContent = "";
+          document.getElementById("base-head").textContent = "-";
+          const banner = document.getElementById("contract-banner");
+          banner.className = "contract-banner clean";
+          banner.textContent = "Ready — just chat with your coordinator AI. Teams and workers appear here automatically as they run.";
+          renderKanban({{ members: {{}} }}, {{}}, {{ ok: true }});
+          renderBoard([], 0);
+          return;
+        }}
+        dryBtn.style.display = "inline-block";
+        if (boardPanel) boardPanel.style.display = "flex";
+        postForm.style.display = "flex";
+        const detail = await apiGet(`/api/teams/${{encodeURIComponent(currentTeam)}}` + teamQuery());
         currentDetail = detail;
         const team = detail.team || {{}};
         document.getElementById("active-team-name").textContent = team.name || currentTeam;
@@ -531,13 +720,14 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
         refreshInFlight = false;
       }}
     }}
+    document.getElementById("sessions-view-btn").addEventListener("click", () => {{ viewMode = "sessions"; userSelectedView = true; selectedMember = ""; closeDrawer(); refreshAll(); }});
     document.getElementById("refresh-btn").addEventListener("click", refreshAll);
     document.getElementById("close-drawer-btn").addEventListener("click", closeDrawer);
     document.querySelectorAll(".tab").forEach(btn => {{ btn.addEventListener("click", () => {{ document.querySelectorAll(".tab").forEach(b => b.classList.remove("active")); btn.classList.add("active"); activeTab = btn.dataset.tab || "report"; renderDrawerTab(); }}); }});
     document.getElementById("stop-member-btn").addEventListener("click", async () => {{
       if (!currentTeam || !selectedMember) return;
       try {{
-        await apiPost(`/api/teams/${{encodeURIComponent(currentTeam)}}/stop/${{encodeURIComponent(selectedMember)}}`, {{}});
+        await apiPost(`/api/teams/${{encodeURIComponent(currentTeam)}}/stop/${{encodeURIComponent(selectedMember)}}` + teamQuery(), {{}});
         showActionBanner("clean", `Stopped @${{selectedMember}}`);
         await refreshAll();
         await openInspector(selectedMember);
@@ -548,7 +738,7 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
     document.getElementById("dry-run-btn").addEventListener("click", async () => {{
       if (!currentTeam) return;
       try {{
-        const res = await apiPost(`/api/teams/${{encodeURIComponent(currentTeam)}}/merge-dry-run`, {{ autoCommit: true, strategy: "merge" }});
+        const res = await apiPost(`/api/teams/${{encodeURIComponent(currentTeam)}}/merge-dry-run` + teamQuery(), {{ autoCommit: true, strategy: "merge" }});
         const r = res.result || {{}};
         const members = Array.isArray(r.members) ? r.members : [];
         const summary = members.length ? members.map(m => `${{m.member || m.name || "?"}}:${{m.status || "ok"}}`).join(", ") : (r.error || r.message || "");
@@ -568,7 +758,7 @@ def render_dashboard_html(token: str, cwd: str, default_team: str | None = None)
       const msg = (input.value || "").trim();
       if (!msg) return;
       try {{
-        await apiPost(`/api/teams/${{encodeURIComponent(currentTeam)}}/post`, {{ message: msg, sender: "coordinator" }});
+        await apiPost(`/api/teams/${{encodeURIComponent(currentTeam)}}/post` + teamQuery(), {{ message: msg, sender: "coordinator" }});
         input.value = "";
         showActionBanner("clean", "Posted to board.");
         await refreshAll();
@@ -595,8 +785,9 @@ def create_team_ui_server(
     port: int = 0,
 ) -> tuple[ThreadingHTTPServer, str, str]:
     """Create and bind a ThreadingHTTPServer for the local Team Kanban UI."""
-    target_cwd, _, detected_default = _list_workspace_teams(cwd)
+    target_cwd, _, detected_default, detected_ws_hash = _list_all_teams(cwd)
     default_team: str | None = validate_team_identifier(team_name, label="team name") if team_name else detected_default
+    default_ws_hash: str = "" if team_name else detected_ws_hash
     token = secrets.token_urlsafe(24)
 
     class _Handler(BaseHTTPRequestHandler):
@@ -686,21 +877,44 @@ def create_team_ui_server(
                 raise ValueError("JSON body must be an object.")
             return parsed
 
-        def _resolve_team(self, raw_team: str, *, require_active: bool = False) -> tuple[str | None, str | None, dict[str, Any] | None]:
+        def _resolve_team(
+            self,
+            raw_team: str,
+            *,
+            ws_hash: str | None = None,
+            require_active: bool = False,
+        ) -> tuple[str | None, str | None, dict[str, Any] | None, str]:
             try:
                 team_slug = validate_team_identifier(unquote(raw_team), label="team name")
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
-                return None, None, None
-            tdir = get_team_dir(target_cwd, team_slug)
-            team = reconcile_team_state(tdir) or _load_team(target_cwd, team_slug)[1]
-            if not team:
-                self._send_json(404, {"ok": False, "error": f"Team '{team_slug}' not found."})
-                return None, None, None
+                return None, None, None, target_cwd
+            if ws_hash is not None and ws_hash != "":
+                if not _WS_HASH_RE.fullmatch(ws_hash):
+                    self._send_json(400, {"ok": False, "error": "Invalid ws parameter; expected 16-char lowercase hex."})
+                    return None, None, None, target_cwd
+                root = _teams_root_dir()
+                root_real = os.path.realpath(root)
+                tdir = os.path.join(root, ws_hash, team_slug)
+                if not _is_within_root(root_real, tdir):
+                    self._send_json(404, {"ok": False, "error": f"Team '{team_slug}' not found."})
+                    return None, None, None, target_cwd
+                team = reconcile_team_state(tdir)
+                if not team:
+                    self._send_json(404, {"ok": False, "error": f"Team '{team_slug}' not found."})
+                    return None, None, None, target_cwd
+                team_cwd = normalize_workspace(str(team.get("cwd") or target_cwd))
+            else:
+                tdir = get_team_dir(target_cwd, team_slug)
+                team = reconcile_team_state(tdir) or _load_team(target_cwd, team_slug)[1]
+                if not team:
+                    self._send_json(404, {"ok": False, "error": f"Team '{team_slug}' not found."})
+                    return None, None, None, target_cwd
+                team_cwd = normalize_workspace(str(team.get("cwd") or target_cwd))
             if require_active and team.get("status") != "active":
                 self._send_json(409, {"ok": False, "error": f"Team '{team_slug}' is closed."})
-                return None, None, None
-            return team_slug, tdir, team
+                return None, None, None, team_cwd
+            return team_slug, tdir, team, team_cwd
 
         def _has_encoded_slash(self) -> bool:
             raw_path = self.path.split("?", 1)[0].lower()
@@ -715,15 +929,20 @@ def create_team_ui_server(
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
             if parsed.path in ("/", ""):
-                self._send_html(200, render_dashboard_html(token, target_cwd, default_team=default_team))
+                self._send_html(200, render_dashboard_html(token, target_cwd, default_team=default_team, default_ws_hash=default_ws_hash))
                 return
             if parsed.path == "/api/teams":
-                _, teams, def_team = _list_workspace_teams(target_cwd)
-                self._send_json(200, {"ok": True, "cwd": target_cwd, "defaultTeam": default_team or def_team, "teams": teams})
+                _, teams, def_team, def_ws_hash = _list_all_teams(target_cwd)
+                self._send_json(200, {"ok": True, "cwd": target_cwd, "defaultTeam": default_team or def_team, "defaultWsHash": default_ws_hash if team_name else def_ws_hash, "teams": teams})
+                return
+            if parsed.path == "/api/sessions":
+                sessions = _list_sessions_compact(limit=40)
+                self._send_json(200, {"ok": True, "sessions": sessions})
                 return
             parts = [p for p in parsed.path.split("/") if p]
             if len(parts) >= 3 and parts[0] == "api" and parts[1] == "teams":
-                team_slug, tdir, team = self._resolve_team(parts[2], require_active=False)
+                ws_param = (query.get("ws") or [None])[0]
+                team_slug, tdir, team, _ = self._resolve_team(parts[2], ws_hash=ws_param, require_active=False)
                 if team is None or tdir is None or team_slug is None:
                     return
                 if len(parts) == 3:
@@ -778,6 +997,8 @@ def create_team_ui_server(
                 self._send_json(400, {"ok": False, "error": "Encoded slashes are not allowed in path."})
                 return
             parsed = urlparse(self.path)
+            query = parse_qs(parsed.query)
+            ws_param = (query.get("ws") or [None])[0]
             parts = [p for p in parsed.path.split("/") if p]
             if not (len(parts) >= 4 and parts[0] == "api" and parts[1] == "teams"):
                 self._send_json(404, {"ok": False, "error": "Not found"})
@@ -792,7 +1013,7 @@ def create_team_ui_server(
                 return
             action = parts[3]
             if action == "post" and len(parts) == 4:
-                team_slug, tdir, team = self._resolve_team(parts[2], require_active=True)
+                team_slug, tdir, team, _ = self._resolve_team(parts[2], ws_hash=ws_param, require_active=True)
                 if team is None or tdir is None or team_slug is None:
                     return
                 message = str(body.get("message") or "").strip()
@@ -804,7 +1025,7 @@ def create_team_ui_server(
                 self._send_json(200, {"ok": True, "team": team_slug, "message": entry})
                 return
             if action == "stop" and len(parts) == 5:
-                team_slug, tdir, team = self._resolve_team(parts[2], require_active=True)
+                team_slug, tdir, team, team_cwd = self._resolve_team(parts[2], ws_hash=ws_param, require_active=True)
                 if team is None or tdir is None or team_slug is None:
                     return
                 try:
@@ -812,14 +1033,15 @@ def create_team_ui_server(
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return
-                if member_slug not in (team.get("members") or {}):
+                member_rec = (team.get("members") or {}).get(member_slug)
+                if not member_rec:
                     self._send_json(404, {"ok": False, "error": f"Member '{member_slug}' not found."})
                     return
-                result = _stop_member(tdir, member_slug)
+                result = _stop_member(team_cwd, tdir, member_slug, member_rec)
                 self._send_json(200, {"ok": True, "team": team_slug, "member": member_slug, "result": result})
                 return
             if action == "merge-dry-run" and len(parts) == 4:
-                team_slug, tdir, team = self._resolve_team(parts[2], require_active=False)
+                team_slug, tdir, team, _ = self._resolve_team(parts[2], ws_hash=ws_param, require_active=False)
                 if team is None or tdir is None or team_slug is None:
                     return
                 strategy = str(body.get("strategy") or "merge").strip()

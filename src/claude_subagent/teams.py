@@ -1029,7 +1029,7 @@ def _cmd_merge(argv: list) -> int:
 
 def _cmd_watch(argv: list) -> int:
     parser = argparse.ArgumentParser(prog="claude-subagent team watch", description="Live terminal dashboard for a team.")
-    parser.add_argument("team", help="Team name")
+    parser.add_argument("team", nargs="?", default=None, help="Optional team name (auto-selects active/most recent team if omitted)")
     parser.add_argument("-C", "--cwd", "--workspace", dest="cwd", default=os.getcwd(), help="Target workspace directory")
     parser.add_argument("--interval", type=float, default=0.5, help="Refresh interval in seconds (default: 0.5)")
     parser.add_argument("--once", action="store_true", help="Render a single frame and exit")
@@ -1037,8 +1037,40 @@ def _cmd_watch(argv: list) -> int:
     parser.add_argument("--timeout", type=float, default=None, help="Optional max watch duration in seconds")
     args = parser.parse_args(argv)
 
+    target_cwd = normalize_workspace(args.cwd)
+    team_name = args.team
+    if not team_name:
+        ws_dir = _workspace_teams_dir(target_cwd)
+        candidates: list[tuple[int, str, str]] = []
+        if os.path.isdir(ws_dir):
+            with contextlib.suppress(OSError):
+                for entry in os.listdir(ws_dir):
+                    tdir = os.path.join(ws_dir, entry)
+                    if not os.path.isdir(tdir):
+                        continue
+                    try:
+                        slug = validate_team_identifier(entry, label="team name")
+                    except ValueError:
+                        continue
+                    data = reconcile_team_state(tdir)
+                    if not data:
+                        continue
+                    active_rank = 0 if data.get("status") == "active" else 1
+                    updated_at = str(data.get("updatedAt") or "")
+                    candidates.append((active_rank, updated_at, slug))
+        if not candidates:
+            sys.stderr.write(
+                f"No teams found in {target_cwd}. Ask your coordinator AI to start a task, or run `claude-subagent ui` to view all workspaces & live workers.\n"
+            )
+            return 1
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=False)
+        active_cands = [c for c in candidates if c[0] == 0]
+        pool = active_cands if active_cands else candidates
+        pool.sort(key=lambda item: (item[1], item[2]), reverse=True)
+        team_name = pool[0][2]
+
     _, _, _, team_dir, _, err_rc = _resolve_team_request(
-        args.cwd, args.team, as_json=False, reconcile=False, require_active=False
+        target_cwd, team_name, as_json=False, reconcile=False, require_active=False
     )
     if err_rc is not None:
         return err_rc

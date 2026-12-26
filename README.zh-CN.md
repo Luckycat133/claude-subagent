@@ -122,7 +122,7 @@ claude-subagent team init auth-fix -C /path/to/repo --goal "修复 401 与文档
 claude-subagent team spawn auth-fix backend "修复 401 处理、跑 pytest tests/test_auth.py 并 git commit" -C /path/to/repo -w --owns src/auth/,tests/test_auth.py --bg
 claude-subagent team spawn auth-fix docs "同步更新 docs/auth.md 并 git commit" -C /path/to/repo -w --owns docs/auth.md --bg
 claude-subagent team wait auth-fix -C /path/to/repo
-claude-subagent team ui auth-fix -C /path/to/repo           # 启动零依赖本地 Web 协作看板（127.0.0.1）
+claude-subagent ui                                           # 任意目录零参数打开本地 Web 协作看板（聚合团队与所有实时子代理）
 claude-subagent team check auth-fix -C /path/to/repo          # 检查 --protect、--owns 与跨成员文件重叠
 claude-subagent team diff auth-fix --stat -C /path/to/repo   # 一键查看各 worktree 分支 diffstat
 claude-subagent team merge auth-fix --dry-run -C /path/to/repo
@@ -149,6 +149,7 @@ claude-subagent rm 1 -C /path/to/repo
 | 命令 | 用途 | 常用参数 |
 |---|---|---|
 | `claude-subagent [run] "<prompt>"` | 在目标工作区启动子代理或原生 Claude Lead | `-C`, `-w [branch]`, `-R`/`--readonly`, `--role research\|review\|implement`, `--agents <json\|file>`, `--forward-subagent-text`, `-m`, `--provider`, `--json`, `-q` |
+| `claude-subagent ui [team]` | 零参数打开本地 Web 协作看板（跨工作区团队 + Live Workers 实时视图） | `-C`, `--port`, `--no-open` |
 | `claude-subagent team <subcmd>` | 多会话团队控制面（`init`/`up`/`spawn`/`send`/`watch`/`ui`/`logs`/`status`/`board`/`post`/`wait`/`check`/`diff`/`merge`/`stop`/`close`/`list`） | `-C`, `-w`, `--owns`, `--protect`, `--bg`, `--readonly`, `--watch`, `--once`, `--port`, `--no-open`, `--stat`, `--strategy`, `--dry-run`, `--auto-commit`, `--cleanup`, `--cleanup-worktrees`, `--force`, `--json` |
 | `claude-subagent completion <shell>` | 生成 Shell 补全脚本（`bash`/`zsh`/`fish`） | — |
 | `claude-subagent send <id> "<msg>"` | 续接编号会话 `#id`（别名 `reply`, `followup`, `resume`） | `-C`, `-m`, `--provider`, `--json`, `-q` |

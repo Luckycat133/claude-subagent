@@ -389,7 +389,7 @@ def build_command(
 
 
 _DISPATCH_VERBS = frozenset({
-    "setup", "config", "models", "doctor", "sessions", "team", "completion",
+    "setup", "config", "models", "doctor", "sessions", "team", "ui", "completion",
     "list", "ps", "clear", "show", "stop", "rm", "close",
     "run", *FOLLOWUP_VERBS,
 })
@@ -467,6 +467,7 @@ def main(argv=None):
         "doctor": handle_doctor,
         "sessions": handle_sessions,
         "team": handle_team,
+        "ui": lambda argv: handle_team(["ui", *argv]),
         "completion": handle_completion,
     }
     if verb in direct_handlers:

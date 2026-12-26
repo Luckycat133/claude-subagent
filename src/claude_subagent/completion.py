@@ -27,6 +27,7 @@ TOP_LEVEL_COMMANDS = (
     "setup",
     "config",
     "completion",
+    "ui",
 )
 
 TEAM_SUBCOMMANDS = (

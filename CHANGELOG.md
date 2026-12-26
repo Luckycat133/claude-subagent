@@ -2,6 +2,15 @@
 
 All notable changes to `claude-subagent` are documented in this file.
 
+## [0.10.1] - 2026-12-26
+
+### Added
+- **Zero-argument top-level board launcher (`claude-subagent ui`)**: Run `claude-subagent ui` from any directory without specifying a team name or `-C`. Automatically discovers teams across workspaces (with strict 16-hex hash + realpath symlink containment) and includes a **Live Workers (All Runs)** view showing active and recent single-subagent / native Claude Lead runs alongside managed teams, plus a calm empty-state guide when idle.
+- **Zero-argument `claude-subagent team watch`**: Making the team name optional auto-selects the active (or most recently updated) team in the workspace, or prints an actionable one-line hint when none exist.
+
+### Changed
+- **Autonomous coordinator UX in `SKILL.md`**: Removed emphasis on internal `Session #N` numbers in user-facing reports and clarified that the coordinator AI handles team creation, adjustment, and cleanup automatically while humans can simply run `claude-subagent ui` to watch live progress.
+
 ## [0.10.0] - 2026-12-26
 
 ### Added

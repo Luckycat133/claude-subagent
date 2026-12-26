@@ -316,12 +316,12 @@ class TestCompletion(unittest.TestCase):
     def test_supported_shells_and_scripts(self):
         self.assertEqual(SUPPORTED_SHELLS, ("bash", "zsh", "fish"))
         top_cmds = (
-            "run", "team", "send", "reply", "followup", "resume", "fork", "ps",
+            "run", "team", "ui", "send", "reply", "followup", "resume", "fork", "ps",
             "list", "show", "stop", "rm", "close", "clear", "sessions", "models",
             "doctor", "setup", "config", "completion",
         )
         team_subs = (
-            "init", "up", "spawn", "send", "watch", "status", "logs", "board",
+            "init", "up", "spawn", "send", "watch", "status", "logs", "board", "ui",
             "post", "wait", "check", "diff", "merge", "stop", "close", "list",
         )
         for shell in SUPPORTED_SHELLS:
@@ -341,3 +341,32 @@ class TestCompletion(unittest.TestCase):
             rc = handle_completion(["bash"])
         self.assertEqual(rc, 0)
         self.assertIn("claude-subagent", buf.getvalue())
+
+
+class TestZeroArgTeamWatch(unittest.TestCase):
+    def test_zero_arg_watch_auto_selects_active_and_handles_empty(self):
+        from claude_subagent.teams import handle_team
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(repo)
+            cfg_dir = os.path.join(tmp, "cfg")
+            state_dir = os.path.join(tmp, "state")
+            env_patch = {
+                "CLAUDE_SUBAGENT_CONFIG": os.path.join(cfg_dir, "config.json"),
+                "XDG_STATE_HOME": state_dir,
+            }
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                err_buf = io.StringIO()
+                with mock.patch("sys.stderr", err_buf):
+                    rc = handle_team(["watch", "-C", repo, "--once"])
+                self.assertEqual(rc, 1)
+                self.assertIn("No teams found in", err_buf.getvalue())
+                self.assertIn("claude-subagent ui", err_buf.getvalue())
+
+                self.assertEqual(handle_team(["init", "alpha", "-C", repo, "--goal", "watch me"]), 0)
+                out_buf = _FakeTTYStream(is_tty=False)
+                with mock.patch("sys.stdout", out_buf):
+                    rc = handle_team(["watch", "-C", repo, "--once"])
+                self.assertEqual(rc, 0)
+                self.assertIn("alpha", out_buf.getvalue())
