@@ -1,6 +1,7 @@
 # claude-subagent
 
 [![PyPI](https://img.shields.io/pypi/v/claude-subagent.svg)](https://pypi.org/project/claude-subagent/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/claude-subagent.svg)](https://pypistats.org/packages/claude-subagent)
 [![CI](https://github.com/Luckycat133/claude-subagent/actions/workflows/ci.yml/badge.svg)](https://github.com/Luckycat133/claude-subagent/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/Luckycat133/claude-subagent/blob/main/pyproject.toml)
